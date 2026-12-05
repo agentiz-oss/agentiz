@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import dataclasses
 from importlib.metadata import PackageNotFoundError, version as package_version
 import json
+import multiprocessing
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import shlex
@@ -79,6 +82,9 @@ class Settings:
     keep_workspace_on_failure: bool = False
     #: Seconds between harness usage reports; 0 turns the reporter off entirely.
     usage_report_interval_sec: int = USAGE_REPORT_INTERVAL_SEC
+    #: Jobs this machine runs at once, each in its own process (see `run_slots`). 1 = the classic
+    #: single loop. The server still caps it with the worker's own maxConcurrentJobs, if set.
+    slots: int = 1
 
     @classmethod
     def from_mapping(cls, data: dict[str, Any], once: bool) -> "Settings":
@@ -94,7 +100,8 @@ class Settings:
             raise WorkerError("Worker profile must contain workspace; run `agentiz-worker configure`")
         return cls(api_url, token, str(data.get("instanceId") or f"agentiz-{socket.gethostname()}"), workspace, image, once,
                    os.environ.get("AGENTIZ_KEEP_WORKSPACE_ON_FAILURE", "").lower() == "true",
-                   usage_interval(data.get("usageReportIntervalSec")))
+                   usage_interval(data.get("usageReportIntervalSec")),
+                   slot_count(os.environ.get("AGENTIZ_WORKER_SLOTS") or data.get("slots")))
 
     @classmethod
     def from_env(cls, once: bool) -> "Settings":
@@ -111,6 +118,22 @@ class Settings:
                    Path(os.environ.get("AGENTIZ_WORKER_WORKSPACE", os.getcwd())).resolve(), image, once,
                    os.environ.get("AGENTIZ_KEEP_WORKSPACE_ON_FAILURE", "").lower() == "true",
                    usage_interval(None))
+
+
+MAX_SLOTS: Final = 8
+
+
+def slot_count(value: Any) -> int:
+    """`slots` from the profile or AGENTIZ_WORKER_SLOTS: an integer 1..MAX_SLOTS, default 1."""
+    if value in (None, ""):
+        return 1
+    try:
+        slots = int(value)
+    except (TypeError, ValueError) as error:
+        raise WorkerError(f"slots must be an integer, got {value!r}") from error
+    if not 1 <= slots <= MAX_SLOTS:
+        raise WorkerError(f"slots must be between 1 and {MAX_SLOTS}, got {slots}")
+    return slots
 
 
 def default_config_path() -> Path:
@@ -286,7 +309,7 @@ class Client:
         return self.request("POST", "/register", {"schemaVersion": SCHEMA_VERSION, "instanceId": self.settings.instance_id,
             "version": worker_version(), "capabilities": {"executors": ["openhands-acp"], "workspaceModes": ["host", "docker"],
                 "workspaceGit": True, "jobKinds": ["pipeline", "workspace_commit_push", "workspace_reset"],
-                "humanInput": {"modes": ["form"], "nativeRoundTrip": True, "durableResume": False}, "maxConcurrency": 1}})[1]
+                "humanInput": {"modes": ["form"], "nativeRoundTrip": True, "durableResume": False}, "maxConcurrency": self.settings.slots}})[1]
 
     def claim(self) -> dict[str, Any] | None:
         status, data = self.request("POST", "/claims", {"schemaVersion": SCHEMA_VERSION,
@@ -1025,6 +1048,7 @@ def main() -> None:
     run_parser = subcommands.add_parser("run", help="run the worker from its local profile")
     run_parser.add_argument("--config", type=Path, default=default_config_path(), help="profile path")
     run_parser.add_argument("--once", action="store_true", help="register, claim at most one job, then exit")
+    run_parser.add_argument("--slots", type=int, default=None, help=f"jobs to run at once, 1..{MAX_SLOTS} (overrides the profile)")
     service_parser = subcommands.add_parser("install-service", help="install and start a persistent systemd user service")
     service_parser.add_argument("--config", type=Path, default=default_config_path(), help="profile path")
     service_parser.add_argument("--no-start", action="store_true", help="install and enable without starting immediately")
@@ -1039,6 +1063,10 @@ def main() -> None:
         install_service(args.config.expanduser(), args.no_start)
         return
     settings = load_settings(args.config.expanduser() if args.command else default_config_path(), getattr(args, "once", False))
+    if getattr(args, "slots", None) is not None:
+        settings = dataclasses.replace(settings, slots=slot_count(args.slots))
+    if settings.once and settings.slots > 1:
+        settings = dataclasses.replace(settings, slots=1)
     if not settings.workspace.is_dir(): raise WorkerError(f"workspace does not exist: {settings.workspace}")
     client = Client(settings)
     registration = client.register()
@@ -1053,11 +1081,61 @@ def main() -> None:
             reporter.report_once()
         else:
             reporter.start()
+    if settings.slots > 1:
+        run_slots(settings)
+        return
+    job_loop(settings, client)
+
+
+def job_loop(settings: Settings, client: Client | None = None) -> None:
+    """Claim and run jobs one after another. With slots, each slot process runs one of these."""
+    client = client or Client(settings)
     while True:
         job = client.claim()
         if job: execute_job(client, job, settings)
         if settings.once: return
         time.sleep(2)
+
+
+def _slot_main(settings: Settings, slot: int) -> None:
+    print(f"slot {slot}: started", flush=True)
+    job_loop(settings)
+
+
+def run_slots(settings: Settings, restart_delay_sec: float = 5.0) -> None:
+    """Run `settings.slots` job loops, one process each, and restart any that dies.
+
+    Processes, not threads: a stage exports variables to the agent CLI through the process
+    environment (MAX_THINKING_TOKENS, the Agent API token), and two jobs sharing one environment
+    would hand each other's values to their agents. The server already accepts several claimers on
+    one token — its claim serializes on the worker row and counts running jobs against
+    maxConcurrentJobs (AgentJobClaimService).
+    """
+    context = multiprocessing.get_context("spawn")
+    processes: dict[int, Any] = {}
+
+    def start(slot: int) -> None:
+        process = context.Process(target=_slot_main, args=(settings, slot), name=f"agentiz-slot-{slot}", daemon=True)
+        process.start()
+        processes[slot] = process
+
+    def stop(*_: Any) -> None:
+        for process in processes.values():
+            if process.is_alive():
+                process.terminate()
+        sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    for slot in range(1, settings.slots + 1):
+        start(slot)
+    print(f"running {settings.slots} job slots", flush=True)
+    while True:
+        time.sleep(restart_delay_sec)
+        for slot, process in list(processes.items()):
+            if not process.is_alive():
+                print(f"slot {slot}: exited with {process.exitcode}, restarting", flush=True)
+                start(slot)
 
 
 if __name__ == "__main__": main()
