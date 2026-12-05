@@ -185,3 +185,27 @@ describe('hasUpstreamThread', () => {
     expect(() => assertValidSpec(coerceSpec(workspaceStrictExample))).not.toThrow();
   });
 });
+
+describe('finalAction.requirePass', () => {
+  const reviewed = {
+    stages: [
+      { order: 1, role: 'implement', agentRoleKey: 'developer', runtime: { mode: 'host' } },
+      { order: 2, role: 'review', agentRoleKey: 'reviewer', runtime: { mode: 'host' }, verdict: true },
+    ],
+    finalAction: { type: 'commit', branch: 'main', requirePass: true },
+  };
+
+  it('accepts a repository pipeline with a verdict stage', () => {
+    expect(() => assertValidSpec(reviewed)).not.toThrow();
+  });
+
+  it('refuses it without a verdict stage: nothing could ever pass', () => {
+    const spec = { ...reviewed, stages: [reviewed.stages[0]] };
+    expect(rejection(spec).message).toContain('requirePass needs a stage with verdict: true');
+  });
+
+  it('refuses it for a worker directory', () => {
+    const spec = { ...workspaceGitExample, stages: reviewed.stages, finalAction: { ...workspaceGitExample.finalAction, requirePass: true } };
+    expect(rejection(spec).message).toContain('requirePass is for source.kind "repository"');
+  });
+});

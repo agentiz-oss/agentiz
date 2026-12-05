@@ -373,26 +373,35 @@ export class AgentWorkerApiService {
       // to take the agent's entire work product with it.
       const ops = normalizeFileChanges(payload.fileOps ?? payload.fileChanges);
       const diff = await this.storeRunDiff(job, run, ops, payload);
-      try {
-        await AgentPipelineService.applyFinalAction({
-          run,
-          task,
-          project,
-          changes: ops,
-          summary,
-          diff,
-        });
+      if (AgentPipelineService.verdictBlocksDelivery(run.pipelineSnapshot.finalAction, verdict)) {
+        // The reviewer did not pass the work: keep the diff as the record of the attempt, deliver
+        // nothing, and leave the task open so the next round (a comment) can pick it up.
+        await AgentPipelineService.withholdFinalAction(run, task, summary, verdict, verdictReason);
         await run.update({ status: 'succeeded', finishedAt: new Date(), resultSummary: summary || null, errorMessage: null, verdict, verdictReason });
-        const finalTaskStatus: AgentTaskStatus = AgentPipelineService.taskStatusAfter(run.pipelineSnapshot.finalAction);
-        await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, finalTaskStatus);
+        await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, 'new');
         await job.update({ status: 'succeeded', result: payload as unknown as Record<string, unknown>, lockedUntil: null });
-        await AgentPipelineService.log(run.id, run.projectId, null, 'info', `Worker job succeeded, task moved to "${finalTaskStatus}"`);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        await run.update({ status: 'failed', finishedAt: new Date(), resultSummary: summary || null, errorMessage: message, verdict, verdictReason });
-        await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, 'failed');
-        await job.update({ status: 'failed', result: payload as unknown as Record<string, unknown>, lastError: message, lockedUntil: null });
-        await AgentPipelineService.log(run.id, run.projectId, null, 'error', `Final action failed: ${message}`);
+      } else {
+        try {
+          await AgentPipelineService.applyFinalAction({
+            run,
+            task,
+            project,
+            changes: ops,
+            summary,
+            diff,
+          });
+          await run.update({ status: 'succeeded', finishedAt: new Date(), resultSummary: summary || null, errorMessage: null, verdict, verdictReason });
+          const finalTaskStatus: AgentTaskStatus = AgentPipelineService.taskStatusAfter(run.pipelineSnapshot.finalAction);
+          await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, finalTaskStatus);
+          await job.update({ status: 'succeeded', result: payload as unknown as Record<string, unknown>, lockedUntil: null });
+          await AgentPipelineService.log(run.id, run.projectId, null, 'info', `Worker job succeeded, task moved to "${finalTaskStatus}"`);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          await run.update({ status: 'failed', finishedAt: new Date(), resultSummary: summary || null, errorMessage: message, verdict, verdictReason });
+          await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, 'failed');
+          await job.update({ status: 'failed', result: payload as unknown as Record<string, unknown>, lastError: message, lockedUntil: null });
+          await AgentPipelineService.log(run.id, run.projectId, null, 'error', `Final action failed: ${message}`);
+        }
       }
     } else {
       const terminal = payload.status === 'cancelled' ? 'cancelled' : 'failed';

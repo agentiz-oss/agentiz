@@ -247,6 +247,11 @@
           "minLength": 1,
           "description": "Target branch for type commit. Defaults to the branch the run took its code from."
         },
+        "requirePass": {
+          "type": "boolean",
+          "default": false,
+          "description": "Run the final action only when the run's verdict is pass. A stage must ask for a verdict (stages[].verdict: true). On fail, or when no verdict marker came back, nothing is committed, pushed or opened, the diff is still stored on the run, and the task goes back to status new so a comment can start the next round. Repository source only."
+        },
         "requireApproval": {
           "type": "boolean",
           "default": false,

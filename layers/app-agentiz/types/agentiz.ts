@@ -379,6 +379,12 @@ export interface PipelineFinalActionDef {
    * AgentRunDiff); with this on, nothing reaches the repository until somebody applies it.
    */
   requireApproval?: boolean;
+  /**
+   * Gate the final action on the run's verdict: anything but `pass` (a `fail`, or no marker at all)
+   * skips the commit/push/PR, keeps the stored diff, and returns the task to `new`. Needs a stage
+   * with `verdict: true`; repository source only — see PipelineSpecValidation.
+   */
+  requirePass?: boolean;
   /** Worker-workspace delivery target. Repository-source pipelines keep using branch/branchPrefix. */
   targetBranch?: {
     mode: 'current' | 'new';

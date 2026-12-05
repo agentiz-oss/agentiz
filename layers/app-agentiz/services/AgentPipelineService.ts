@@ -327,6 +327,13 @@ export class AgentPipelineService {
       return run;
     }
 
+    if (this.verdictBlocksDelivery(run.pipelineSnapshot.finalAction, verdict)) {
+      await this.withholdFinalAction(run, task, summary, verdict, verdictReason);
+      await run.update({ status: 'succeeded', finishedAt: new Date(), resultSummary: summary || null, errorMessage: null, verdict, verdictReason });
+      await task.update({ status: 'new' });
+      return run;
+    }
+
     try {
       await this.applyFinalAction({
         run,
@@ -450,6 +457,39 @@ export class AgentPipelineService {
   static taskStatusAfter(action: PipelineFinalActionDef): AgentTaskStatus {
     if (action.requireApproval && (action.type === 'commit' || action.type === 'commit_and_pr')) return 'waiting_review';
     return action.type === 'commit_and_pr' ? 'waiting_review' : 'done';
+  }
+
+  /**
+   * `finalAction.requirePass`: anything but an explicit `pass` keeps the work out of the repository.
+   * A missing marker counts as "not passed" on purpose — the reviewer was asked and did not say yes.
+   * Absent flag ⇒ always false, which is what keeps every spec written before it byte-identical.
+   */
+  static verdictBlocksDelivery(action: PipelineFinalActionDef | undefined, verdict: string | null | undefined): boolean {
+    return action?.requirePass === true && verdict !== 'pass';
+  }
+
+  static verdictBlockedMessage(verdict: string | null | undefined, reason: string | null | undefined): string {
+    const why = verdict === 'fail' ? `verdict fail${reason ? `: ${reason}` : ''}` : 'no verdict marker';
+    return `Final action skipped (finalAction.requirePass, ${why}); diff kept on the run, task moved to "new"`;
+  }
+
+  /**
+   * The `requirePass` exit shared by the local and the worker path. The thread comment is what
+   * applyFinalAction would have written first anyway — a run whose work was turned down must leave
+   * the same trace in the task as one whose work was taken. It carries `runId`, so it never wakes a
+   * comment trigger: the next round is started by the workflow's own remark, not by this. Called
+   * *before* the run turns terminal, like applyFinalAction: that write wakes the workflow, whose
+   * remark must land in the thread after the summary it answers.
+   */
+  static async withholdFinalAction(
+    run: AgentRun,
+    task: AgentTask,
+    summary: string,
+    verdict: string | null,
+    verdictReason: string | null,
+  ): Promise<void> {
+    await this.reportToTaskThread(run, task, summary);
+    await writeLog(run.id, run.projectId, null, 'warn', this.verdictBlockedMessage(verdict, verdictReason));
   }
 
   static async applyFinalAction(params: {

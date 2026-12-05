@@ -41,6 +41,7 @@ export const PIPELINE_SPEC_RULES: readonly string[] = [
   'source.kind "worker_workspace" allows comment_only, none, or commit through the local workspace Git engine; commit_and_pr remains provider-only.',
   'finalAction.openPullRequest (worker_workspace only) needs finalAction.type "commit", targetBranch.mode "new" and source.repositoryId: after the worker pushed the branch, the server opens a pull request through that repository, with "Closes #N" in the body when the task is an issue of that repository. Absent means the branch is only pushed, as before the field existed.',
   'source.kind "worker_workspace" requires runtime.mode "host" on every stage; a docker container cannot see the worker\'s directory.',
+  'finalAction.requirePass needs at least one stage with verdict: true and source.kind "repository": the final action then runs only on a pass verdict. On fail (or a missing marker) nothing is committed, pushed or opened, the diff stays stored on the run, and the task returns to status new.',
   `hooks.before/after scripts must be non-empty, must not start with a shebang, and must stay under ${MAX_HOOK_SCRIPT_BYTES} bytes.`,
   'constraints.activeHours.timezone must be an IANA zone this server knows (checked with Intl.DateTimeFormat). Window end earlier than start is legal and means an overnight window; start equal to end is rejected as an empty window.',
   'constraints.activeHours only gates when a run may START (enforcement start-only); a run that started inside the window finishes normally outside it. Pausing at the window edge is not accepted yet.',
@@ -161,6 +162,16 @@ function assertHooksAreRunnable(spec: PipelineSpecDef): void {
  * than as `if/then` branches, and both are about a combination that would only fail at run time.
  */
 function assertSourceIsConsistent(spec: PipelineSpecDef): void {
+  if (spec.finalAction.requirePass === true) {
+    if (isWorkspaceSource(spec.source)) {
+      // A worker directory already holds the agent's changes by the time the verdict is known, and
+      // undoing them there is a different mechanism (proposal reject), not a skipped final action.
+      throw specError('finalAction.requirePass is for source.kind "repository"; a worker_workspace pipeline gates its changes with requireApproval');
+    }
+    if (!spec.stages.some((stage) => stage.verdict === true)) {
+      throw specError('finalAction.requirePass needs a stage with verdict: true — without one the run never has a pass verdict and nothing would ever be delivered');
+    }
+  }
   if (!isWorkspaceSource(spec.source)) {
     if (spec.finalAction.openPullRequest === true) {
       throw specError('finalAction.openPullRequest is for source.kind "worker_workspace"; a repository-source pipeline opens its pull request with finalAction.type "commit_and_pr"');
