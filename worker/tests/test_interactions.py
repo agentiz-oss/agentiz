@@ -37,7 +37,7 @@ class HumanInteractionBrokerTest(unittest.TestCase):
         )
         self.assertEqual(
             pin_acp_command(["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.1.0"]),
-            ["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.66.0"],
+            ["npx", "-y", "@agentclientprotocol/claude-agent-acp@0.115.0"],
         )
 
     def test_codex_adapter_patch_adds_only_form_capability(self) -> None:

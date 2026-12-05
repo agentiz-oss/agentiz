@@ -454,7 +454,7 @@ MAX_AGENT_MESSAGE_CHARS = 4_000
 MAX_TOOL_TITLE_CHARS = 300
 ACP_ADAPTER_PINS = {
     "@agentclientprotocol/codex-acp": "@agentclientprotocol/codex-acp@1.1.14",
-    "@agentclientprotocol/claude-agent-acp": "@agentclientprotocol/claude-agent-acp@0.66.0",
+    "@agentclientprotocol/claude-agent-acp": "@agentclientprotocol/claude-agent-acp@0.115.0",
 }
 
 
