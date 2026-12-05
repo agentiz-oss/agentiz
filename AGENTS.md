@@ -1148,3 +1148,13 @@ checks, publishes no branch image), `gh workflow run container.yml --ref <branch
 - Driving the Adminizer dashboard (`/dashboard`) through Playwright needs a login. The credentials
   live in `.env` as `ADMIN_CREDS`, in `login:password` form — read them from there at call time
   (`source .env`), same rule as `MCP_KEY`: never hardcode the value in a tracked file.
+- An agent inside a run reaches Agentiz through the **Agent API** (`/api/agentiz/agent/v1`,
+  `lib/agentApi/`), never through `MCP_ADMIN_KEY`: its run token (`spec.agentApi: true`, issued with
+  the job secrets) is scoped to the run's project by construction — no request carries a
+  `projectId` — and dies with the run. Long form: [`docs/guides/agent-api.md`](docs/guides/agent-api.md).
+  The worker exports it as process environment for host stages, which is why its parallelism
+  (`slots`) is processes and must stay so.
+- `finalAction.requirePass` gates delivery on the verdict: on anything but `pass` the diff is stored
+  and nothing is committed, pushed or opened. Both result paths check it —
+  `AgentPipelineService` (in-process) and `AgentWorkerApiService` (remote worker) — through
+  `AgentPipelineService.verdictBlocksDelivery`; a third place that applies a final action must too.
