@@ -540,6 +540,12 @@ export interface PipelineSpecDef {
   hooks?: PipelineHooksDef;
   /** Queue priority and working-hours windows. Absent = default priority, always startable. */
   constraints?: PipelineConstraintsDef;
+  /**
+   * Give the run's agent a token for the Agent API (`lib/agentApi/agentApiRouter.ts`): read and
+   * write this project's tasks, tags and threads while the run is alive. Absent = no token, as
+   * before the field existed. Host runtime only — the worker passes it as environment variables.
+   */
+  agentApi?: boolean;
 }
 
 export interface AgentProjectRepoConfig {

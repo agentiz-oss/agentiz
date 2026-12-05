@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import type { IMcpTool } from '@nodeknit/app-mcp';
 import { AgentProject } from '../models/AgentProject';
 import { AgentRole } from '../models/AgentRole';
@@ -155,13 +156,18 @@ export const manageBusinessDataTool: IMcpTool = {
 
     if (operation === 'list') {
       const projectId = typeof payload.projectId === 'string' && payload.projectId.trim() ? payload.projectId.trim() : undefined;
-      const records = await definition.model.findAll({ where: projectWhere(entity, projectId), order: definition.order, limit: limitParam(payload) });
+      const where = projectWhere(entity, projectId);
+      // A thread is read per task; without this the list mixed every task's comments together.
+      if (entity === 'taskComment' && typeof payload.taskId === 'string' && payload.taskId.trim()) where.taskId = payload.taskId.trim();
+      const records = await definition.model.findAll({ where, order: definition.order, limit: limitParam(payload) });
       return { count: records.length, items: records.map((record: any) => serialise(entity, record)) };
     }
 
     if (operation === 'create') {
       const values = pick(valuesParam(payload), definition.fields);
       if (Object.keys(values).length === 0) throw new Error(`values must include at least one writable ${entity} field`);
+      // externalId is NOT NULL, and for a task that lives only in Agentiz any unique string will do.
+      if (entity === 'task' && !values.externalId) values.externalId = `local:${randomUUID()}`;
       if (entity === 'project' && 'secrets' in values) values.secrets = restoreMaskedSecrets(values.secrets, null);
       if (entity === 'taskSource' && 'secrets' in values) values.secrets = restoreMaskedTaskSourceSecrets(values.secrets, null);
       return serialise(entity, await definition.model.create(values));

@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { Op } from 'sequelize';
 import { AgentProject } from '../models/AgentProject';
 import { AgentRun } from '../models/AgentRun';
@@ -437,7 +438,8 @@ export class AgentTaskService {
     const task = await AgentTask.create({
       projectId: input.projectId,
       // Locally created tasks still need a unique externalId; `local:` marks the origin clearly.
-      externalId: `local:${Date.now().toString(36)}`,
+      // The random tail matters once agents create tasks: several in one millisecond is ordinary.
+      externalId: `local:${Date.now().toString(36)}${randomBytes(3).toString('hex')}`,
       externalUrl: null,
       title: input.title.trim(),
       description: input.description ?? null,

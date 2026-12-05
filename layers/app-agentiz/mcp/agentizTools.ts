@@ -270,16 +270,21 @@ const projectsTool: IMcpTool = {
 const tasksTool: IMcpTool = {
   name: 'agentiz.tasks', group: 'agentiz',
   shortDescription: 'Lists compact task teasers, filterable by project and pipeline status.',
-  description: 'Lists compact Agentiz task teasers. Filter by projectId and status; use agentiz.taskDetails only when a task needs closer inspection.',
+  description: 'Lists compact Agentiz task teasers. Filter by projectId, status and tags (comma list: a task matches when it carries any of them); read one task and its thread with agentiz.manage {entity:"task",operation:"get"} and {entity:"taskComment",operation:"list",taskId}.',
   mode: 'protected',
-  inputSchema: { type: 'object', properties: { projectId: { type: 'string' }, status: { type: 'string' }, limit: { type: 'integer', default: 50, maximum: 200 } } },
+  inputSchema: { type: 'object', properties: { projectId: { type: 'string' }, status: { type: 'string' }, tags: { type: 'string', description: 'Comma-separated; any of them matches.' }, limit: { type: 'integer', default: 50, maximum: 200 } } },
   async handler(params) {
     const payload = objectParams(params);
     const projectId = stringParam(payload, 'projectId');
     const status = stringParam(payload, 'status');
+    const tags = (stringParam(payload, 'tags') ?? '').split(',').map((tag) => tag.trim()).filter(Boolean);
     const where = { ...(projectId ? { projectId } : {}), ...(status ? { status } : {}) };
-    const tasks = await AgentTask.findAll({ where, order: [['updatedAt', 'DESC']], limit: limitParam(payload) });
-    return { count: tasks.length, items: tasks.map(taskTeaser) };
+    const limit = limitParam(payload);
+    // Tags are a JSON column: filtered after loading (SQLite and Postgres share no JSON operators),
+    // so with a tag filter a wider window is read before the limit applies.
+    const tasks = await AgentTask.findAll({ where, order: [['updatedAt', 'DESC']], limit: tags.length ? 2000 : limit });
+    const matched = tags.length ? tasks.filter((task) => (task.tags ?? []).some((tag) => tags.includes(tag))).slice(0, limit) : tasks;
+    return { count: matched.length, items: matched.map(taskTeaser) };
   },
 };
 

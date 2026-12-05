@@ -1,3 +1,4 @@
+import { issueRunToken } from '../lib/agentApi/runToken';
 import { createHash, randomUUID } from 'crypto';
 import { AgentProject } from '../models/AgentProject';
 import { AgentRun } from '../models/AgentRun';
@@ -751,10 +752,12 @@ export class AgentWorkerApiService {
       throw new WorkerApiError(403, 'This worker is not allowed to access the job repository');
     }
 
+    const agentApi = await this.agentApiCredentials(job);
+
     if (!job.repositoryId) {
       // A pipeline that never touches git (finalAction: none, or a worker-directory source) has
       // nothing to hand out. Not an error — the worker asks unconditionally.
-      return { schemaVersion: SCHEMA_VERSION, repository: null };
+      return { schemaVersion: SCHEMA_VERSION, repository: null, agentApi };
     }
 
     const repository = await AgentRepository.findByPk(job.repositoryId);
@@ -783,7 +786,25 @@ export class AgentWorkerApiService {
         password: token,
         expiresAt: connection.expiresAt?.toISOString() ?? null,
       },
+      agentApi,
     };
+  }
+
+  /**
+   * The run token for `spec.agentApi` pipelines (see lib/agentApi/runToken.ts). Issued with the
+   * other job secrets — same lease gate — and never put into the job payload, which is stored.
+   */
+  private static async agentApiCredentials(job: AgentRunJob): Promise<{ token: string; expiresAt: string } | null> {
+    const run = job.runId ? await AgentRun.findByPk(job.runId) : null;
+    if (!run || run.pipelineSnapshot?.agentApi !== true) return null;
+    const issued = issueRunToken(run.id);
+    if (!issued) {
+      await AgentPipelineService.log(run.id, run.projectId, null, 'warn',
+        'spec.agentApi is on but the server has no token secret (AGENTIZ_AGENT_TOKEN_SECRET, MCP_ADMIN_KEY or AP_PASSWORD_SALT): the agent runs without the Agent API');
+      return null;
+    }
+    await AgentPipelineService.log(run.id, run.projectId, null, 'info', `Issued an Agent API run token to the worker (valid while the run is active, at most until ${issued.expiresAt.toISOString()})`);
+    return { token: issued.token, expiresAt: issued.expiresAt.toISOString() };
   }
 
   /**

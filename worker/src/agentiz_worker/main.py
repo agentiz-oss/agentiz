@@ -30,6 +30,7 @@ from typing import Any, Final
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+from .agent_api import agent_api_env, agent_api_environment
 from .attachments import download_attachments
 from .changes import collect_changes
 from .harness_usage import USAGE_REPORT_INTERVAL_SEC, UsageReporter
@@ -718,6 +719,8 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
     # Filled by guard/preflight when they clear a marker an abandoned proposal left behind.
     workspace_report: dict[str, Any] = {}
     workspace_lock_context: Any = None
+    # Fetched once per job: the checkout needs the repository half, the stages the Agent API half.
+    job_secrets: dict[str, Any] | None = None
     failed = False
     try:
         pinned = isinstance(job.get("workspace"), dict)
@@ -737,7 +740,8 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
             # One disposable checkout per job, under the managed workspace root.
             job_root = settings.workspace / str(job["jobId"])
             job_root.mkdir(parents=True, exist_ok=True)
-            credentials = (client.secrets(job) or {}).get("repository")
+            job_secrets = client.secrets(job) or {}
+            credentials = job_secrets.get("repository")
             if credentials and credentials.get("password"):
                 redact.add(str(credentials["password"]))
             workdir = prepare_checkout(repository, credentials, job_root, log=lambda message: emit("workspace.progress", None, message))
@@ -838,6 +842,13 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
         if heartbeat_failure:
             raise heartbeat_failure[0]
 
+        if job_secrets is None:
+            job_secrets = client.secrets(job) or {}
+        api_env = agent_api_env(settings.api_url, job_secrets)
+        if api_env:
+            redact.add(api_env["AGENTIZ_RUN_TOKEN"])
+            emit("job.agent_api", None, f"Агенту доступен Agent API: {api_env['AGENTIZ_API_URL']}")
+
         # Stage failures are caught rather than propagated so the `after` hook still gets to run —
         # it is the only place a pipeline can put teardown, and teardown that only happens on the
         # happy path is not teardown. The original error is re-raised once the hook is done.
@@ -879,8 +890,11 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
                         # The level is applied around the whole stage, not inside run_openhands: for
                         # claude it is an environment variable the CLI subprocess inherits, so it has
                         # to be set before the session starts and restored before the next stage.
+                        if api_env and mode != "host":
+                            emit("job.agent_api", stage_id, "Agent API недоступен docker-стадии: токен передаётся только агенту на хосте", level="warn")
                         with reasoning_settings(source, model, reasoning_level,
-                                                lambda text, stage_id=stage_id: emit("stage.model", stage_id, text)) as acp_model:
+                                                lambda text, stage_id=stage_id: emit("stage.model", stage_id, text)) as acp_model, \
+                                agent_api_environment(api_env if mode == "host" else {}):
                             status, agent_response = run_openhands(
                                 mode, command, acp_model, build_prompt(stage, job, stage_files), settings, workdir,
                                 lambda text: emit("stage.event", stage_id, text),
