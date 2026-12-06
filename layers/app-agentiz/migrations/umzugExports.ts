@@ -130,6 +130,7 @@ import {
   up as upActivityInstallationScope,
   down as downActivityInstallationScope,
 } from './umzug/1788001900000_activity_installation_scope';
+import { up as upConfigRevisions, down as downConfigRevisions } from './umzug/1788002000000_config_revisions';
 
 export const umzugExports: Migration[] = [
   {
@@ -378,5 +379,11 @@ export const umzugExports: Migration[] = [
     timestamp: 1788001900000,
     up: upActivityInstallationScope,
     down: downActivityInstallationScope,
+  },
+  {
+    name: 'config_revisions',
+    timestamp: 1788002000000,
+    up: upConfigRevisions,
+    down: downConfigRevisions,
   },
 ];

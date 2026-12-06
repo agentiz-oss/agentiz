@@ -544,8 +544,10 @@ export interface PipelineSpecDef {
    * Give the run's agent a token for the Agent API (`lib/agentApi/agentApiRouter.ts`): read and
    * write this project's tasks, tags and threads while the run is alive. Absent = no token, as
    * before the field existed. Host runtime only — the worker passes it as environment variables.
+   * `"director"` adds the configuration endpoints (roles, pipeline specs, workflows of this
+   * project, read-only capacity) behind server-side guards — see lib/agentApi/configGuards.ts.
    */
-  agentApi?: boolean;
+  agentApi?: boolean | 'director';
 }
 
 export interface AgentProjectRepoConfig {

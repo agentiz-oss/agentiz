@@ -1,4 +1,5 @@
 import { issueRunToken } from '../lib/agentApi/runToken';
+import { agentApiLevel } from '../lib/agentApi/level';
 import { createHash, randomUUID } from 'crypto';
 import { AgentProject } from '../models/AgentProject';
 import { AgentRun } from '../models/AgentRun';
@@ -799,7 +800,7 @@ export class AgentWorkerApiService {
    */
   private static async agentApiCredentials(job: AgentRunJob): Promise<{ token: string; expiresAt: string } | null> {
     const run = job.runId ? await AgentRun.findByPk(job.runId) : null;
-    if (!run || run.pipelineSnapshot?.agentApi !== true) return null;
+    if (!run || agentApiLevel(run.pipelineSnapshot) === 0) return null;
     const issued = issueRunToken(run.id);
     if (!issued) {
       await AgentPipelineService.log(run.id, run.projectId, null, 'warn',

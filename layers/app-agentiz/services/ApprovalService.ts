@@ -170,6 +170,15 @@ export class ApprovalService {
       runId: approval.runId,
     });
 
+    // A board:decision filed by a director as a configuration proposal applies itself here.
+    // Best-effort for the same reason as above; the outcome is written into the task's thread.
+    try {
+      const { ConfigChangeService } = await import('./ConfigChangeService');
+      await ConfigChangeService.onApprovalDecided(approval);
+    } catch (error) {
+      console.error('[agentiz] config proposal after approval failed', error);
+    }
+
     return approval;
   }
 

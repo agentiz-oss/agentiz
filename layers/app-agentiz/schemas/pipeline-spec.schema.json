@@ -8,9 +8,9 @@
   "required": ["stages", "finalAction"],
   "properties": {
     "agentApi": {
-      "type": "boolean",
+      "anyOf": [{ "type": "boolean" }, { "const": "director" }],
       "default": false,
-      "description": "Give the agent of every run of this pipeline a short-lived token for the Agent API (/api/agentiz/agent/v1): list, read, create and edit this project's tasks, their tags and threads, and read the project's runs with their cost. The token works only while the run is active and only for this project. Host runtime only: the worker passes AGENTIZ_API_URL and AGENTIZ_RUN_TOKEN to the agent's environment."
+      "description": "\"director\" additionally opens the configuration endpoints of the Agent API — this project's roles, pipeline specs and workflows, plus read-only capacity — behind server-side guards: what a director may not change alone is refused with 403 board_required and can be filed as a board proposal. true: Give the agent of every run of this pipeline a short-lived token for the Agent API (/api/agentiz/agent/v1): list, read, create and edit this project's tasks, their tags and threads, and read the project's runs with their cost. The token works only while the run is active and only for this project. Host runtime only: the worker passes AGENTIZ_API_URL and AGENTIZ_RUN_TOKEN to the agent's environment."
     },
     "stages": {
       "type": "array",

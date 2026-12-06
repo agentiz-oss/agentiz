@@ -28,3 +28,4 @@ export { AgentAssistantConversation } from './AgentAssistantConversation';
 export { AgentWorkflowSpec } from './AgentWorkflowSpec';
 export { AgentWorkflowRun } from './AgentWorkflowRun';
 export { AgentApprovalRequest } from './AgentApprovalRequest';
+export { AgentConfigRevision } from './AgentConfigRevision';

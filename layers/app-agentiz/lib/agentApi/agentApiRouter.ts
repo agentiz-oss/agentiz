@@ -7,6 +7,8 @@ import { AgentTaskComment } from '../../models/AgentTaskComment';
 import { AgentTaskService, TaskServiceError, TASK_STATUSES } from '../../services/AgentTaskService';
 import type { AgentTaskStatus } from '../../types/agentiz';
 import { verifyRunToken } from './runToken';
+import { agentApiLevel } from './level';
+import { mountDirectorRoutes } from './directorRoutes';
 
 /**
  * Agent API — what an agent inside a running pipeline may do to its own project.
@@ -17,7 +19,9 @@ import { verifyRunToken } from './runToken';
  * pointed at another project — and the token stops working as soon as the run is no longer active.
  *
  * Deliberately small: read and write tasks, their tags and threads, and read the project's runs with
- * their cost. Pipelines, roles, workers and repositories stay admin-only (MCP with the admin key).
+ * their cost. With `agentApi: "director"` the run also manages this project's roles, pipeline specs
+ * and workflows behind server-side guards (directorRoutes.ts, configGuards.ts). Workers,
+ * repositories, subscriptions and other projects stay admin-only (MCP with the admin key).
  */
 export const AGENT_API_BASE = '/api/agentiz/agent/v1';
 
@@ -63,7 +67,7 @@ async function authenticate(req: ScopedRequest, res: Response, next: NextFunctio
     if (!ACTIVE_RUN_STATUSES.has(run.status)) {
       throw new AgentApiError(401, `Run is ${run.status}: its token is no longer valid`);
     }
-    if (run.pipelineSnapshot?.agentApi !== true) {
+    if (agentApiLevel(run.pipelineSnapshot) === 0) {
       throw new AgentApiError(403, 'This run\'s pipeline does not enable the Agent API (spec.agentApi)');
     }
     req.agentScope = { run, projectId: run.projectId };
@@ -143,6 +147,7 @@ export function createAgentApiRouter(): Router {
         id: run.id,
         status: run.status,
         roles: (run.pipelineSnapshot?.stages ?? []).map((stage) => stage.agentRoleKey),
+        level: agentApiLevel(run.pipelineSnapshot) === 2 ? 'director' : 'basic',
         tasksCreated: createdCounter().get(run.id) ?? 0,
         maxTasksPerRun: MAX_TASKS_PER_RUN,
       },
@@ -307,6 +312,8 @@ export function createAgentApiRouter(): Router {
     const totalCostUsd = items.reduce((sum, item) => sum + (item.estimatedCostUsd ?? 0), 0);
     res.json({ total: items.length, totalCostUsd, items });
   }));
+
+  mountDirectorRoutes(router);
 
   return router;
 }
