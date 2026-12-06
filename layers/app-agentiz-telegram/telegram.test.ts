@@ -219,6 +219,10 @@ describe('telegram bot', () => {
     });
     expect(extracted!.media!.fileId).toBe('l');
     expect(extracted!.text).toBe('макет');
+    expect(extracted!.fromUserId).toBeUndefined();
+    const sender = extractMessage({ message_id: 6, date: 1, from: { id: 77, first_name: 'Оля', username: 'olya' }, text: 'x' });
+    expect(sender!.fromUserId).toBe(77);
+    expect(sender!.fromUsername).toBe('olya');
   });
 
   it('checks the webhook secret', async () => {
@@ -302,6 +306,43 @@ describe('telegram bot', () => {
     expect(telegram.fetchMock.mock.calls.some(([url]) => String(url).endsWith('/audio/transcriptions'))).toBe(false);
     expect((await AgentTask.findByPk(task.id))!.description).toContain('это тишина');
     expect((await listTaskAttachments(task.id)).map((file) => file.fileName)).toContain('screen.mp4');
+    fs.rmSync(work, { recursive: true, force: true });
+  }, 60_000);
+
+  it('media: a video without sound asks its sender in the chat — a reply to that message, with a mention', async () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'vid-'));
+    const video = path.join(work, 'screen.mp4');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=4:size=320x240:rate=10', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono',
+      '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', video]);
+    const task = await AgentTask.create({ projectId, externalId: 'local:t6', title: '№3 · Шторка', status: 'new', priority: 'normal', tags: ['telegram'] } as any);
+    await storeAttachment({ taskId: task.id, fileName: 'screen.mp4', mimeType: 'video/mp4', content: fs.readFileSync(video) });
+    await AgentTelegramBatch.create({ chatId: '-5589676203', projectId, status: 'closed', openedAt: new Date(), closesAt: new Date(), closedAt: new Date(), taskId: task.id, error: null,
+      messages: [
+        { messageId: 40, date: '2026-12-06T12:38:00.000Z', from: 'Пётр', fromUserId: 8, text: 'вот ещё', media: null },
+        { messageId: 41, date: '2026-12-06T12:38:36.000Z', from: 'Иван Петров', fromUserId: 7, text: '', media: null },
+      ],
+      files: [{ messageId: 41, kind: 'video', fileName: 'screen.mp4', mimeType: 'video/mp4', size: 1 }] });
+
+    const result = await analyze({ msg: { payload: { taskId: task.id } }, logger: silentLogger });
+    expect((result.payload as any).askedAboutSound).toBe(true);
+    const sent = telegram.sent.at(-1) as any;
+    expect(sent.chat_id).toBe('-5589676203');
+    expect(sent.reply_parameters.message_id).toBe(41);
+    // No username: a text_mention over the sender's name, at the very start.
+    expect(sent.text.startsWith('Иван Петров, в видео нет звука')).toBe(true);
+    expect(sent.entities).toEqual([{ type: 'text_mention', offset: 0, length: 'Иван Петров'.length, user: { id: 7 } }]);
+    expect(sent.text).toContain('Расскажите, пожалуйста, подробнее');
+    const thread = await AgentTelegramThread.findOne({ where: { taskId: task.id } });
+    expect(thread!.kind).toBe('question');
+    expect(thread!.messageId).toBe(9000 + telegram.sent.length);
+    expect((await AgentTask.findByPk(task.id))!.description).toContain('автору в Telegram задан вопрос');
+
+    // A sender with a username is mentioned by it; askOnSilence:false asks nothing.
+    await AgentTelegramBatch.update({ messages: [{ messageId: 41, date: '2026-12-06T12:38:36.000Z', from: 'Иван', fromUserId: 7, fromUsername: 'ivan', text: '', media: null }] }, { where: { taskId: task.id } });
+    const { askAboutSilence } = await import('./lib/mediaNode');
+    await askAboutSilence(task.id, ['screen.mp4'], silentLogger);
+    expect((telegram.sent.at(-1) as any).text.startsWith('@ivan, в видео нет звука')).toBe(true);
+    expect((telegram.sent.at(-1) as any).entities).toBeUndefined();
     fs.rmSync(work, { recursive: true, force: true });
   }, 60_000);
 

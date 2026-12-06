@@ -135,6 +135,10 @@ export function extractMessage(message: RawMessage): TelegramBatchMessage | null
     messageId: Number(message.message_id),
     date: new Date(Number(message.date ?? Date.now() / 1000) * 1000).toISOString(),
     from: forwarded ? `${authorOf(message)} (переслано от ${forwarded})` : authorOf(message),
+    // The person who sent it into this chat, not the forwarded original's author: they are the one
+    // a question about the message can reach.
+    ...(typeof message.from?.id === 'number' && !message.from.is_bot ? { fromUserId: message.from.id } : {}),
+    ...(message.from?.username && !message.from.is_bot ? { fromUsername: String(message.from.username) } : {}),
     text,
     media,
   };

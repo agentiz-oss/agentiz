@@ -26,6 +26,13 @@ export interface TelegramUser {
   username?: string;
 }
 
+export interface TelegramMessageEntity {
+  type: 'text_mention' | 'bold';
+  offset: number;
+  length: number;
+  user?: { id: number };
+}
+
 export interface TelegramChat {
   id: number;
   type: string;
@@ -92,10 +99,12 @@ export class TelegramApi {
     return this.call('getWebhookInfo');
   }
 
-  sendMessage(chatId: string | number, text: string, replyTo?: number): Promise<{ message_id: number }> {
+  /** `entities` are offsets in UTF-16 code units — the same unit as a JS string's `length`. */
+  sendMessage(chatId: string | number, text: string, replyTo?: number, entities?: TelegramMessageEntity[]): Promise<{ message_id: number }> {
     return this.call('sendMessage', {
       chat_id: chatId,
       text,
+      ...(entities?.length ? { entities } : {}),
       ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
       link_preview_options: { is_disabled: true },
     });

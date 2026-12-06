@@ -9,6 +9,10 @@ export interface TelegramBatchMessage {
   messageId: number;
   date: string;
   from: string;
+  /** Telegram id of the sender (`message.from.id`) — what a mention without a username needs. Absent in batches from before it was kept. */
+  fromUserId?: number;
+  /** `@username` of the sender, without the `@`, when they have one. */
+  fromUsername?: string;
   text: string;
   media: TelegramMediaRef | null;
 }

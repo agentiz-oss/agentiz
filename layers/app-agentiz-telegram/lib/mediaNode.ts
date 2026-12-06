@@ -8,6 +8,9 @@ import { AgentTask } from '../../app-agentiz/models/AgentTask';
 import { attachmentDiskPath, deleteAttachment, listTaskAttachments, storeAttachment } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
+import { AgentTelegramThread } from '../models/AgentTelegramThread';
+import { api } from './bot';
+import type { TelegramMessageEntity } from './telegramApi';
 import { cleanup, extractMedia, mediaKindOf, SILENCE_DB } from './media';
 import { noteTranscribeError, transcribe, transcribeConfig } from './transcribe';
 
@@ -57,6 +60,12 @@ const docs: NodeDocumentation = {
 У записи экрана без микрофона есть аудиодорожка, но она беззвучна. Модель расшифровки на тишине
 выдумывает фразы, поэтому узел сначала измеряет громкость и при тишине расшифровку не заказывает.
 
+Если задача пришла из Telegram, бот **отвечает на сообщение с этим видео**, отмечает отправителя
+(\`@username\`, а без него — упоминание по имени) и просит рассказать словами, что происходит и что
+должно получиться. Ответ reply на это сообщение ложится в задачу комментарием, как ответ на
+«Спросить в Telegram». Флоу при этом не останавливается: разбор идёт дальше по кадрам, а в описании
+задачи остаётся пометка, что вопрос задан. Настройка «Спрашивать, если нет звука» отключает вопрос.
+
 ## Расшифровка
 
 Сервис — в настройке установки, не в графе: \`agentiz.manageTelegram {action:"setTranscription",
@@ -67,7 +76,8 @@ apiKey, model?, baseUrl?, language?}\`. По умолчанию OpenAI \`gpt-4o-
 ## Выход
 
 Один — **out**. \`payload.mediaCount\` — сколько файлов разобрано, \`payload.transcript\` —
-все расшифровки подряд (пусто, если медиа не было). Ошибка одного файла — предупреждение в журнале
+все расшифровки подряд (пусто, если медиа не было), \`payload.askedAboutSound\` — бот задал в чате
+вопрос про видео без звука. Ошибка одного файла — предупреждение в журнале
 и строка в описании, а не упавший флоу.
 `,
 };
@@ -108,9 +118,51 @@ export async function originalReference(taskId: string, fileName: string): Promi
   return `оригинал удалён после разбора, он остался в Telegram: ${where}, ${message.from}, ${message.date.slice(11, 16)} UTC${link}`;
 }
 
+/**
+ * A video with no sound is a task whose words are missing: the frames show *where*, never *what is
+ * wrong*. So the bot asks the sender, as a reply to that very message and with a mention — in a
+ * busy chat an unaddressed question is read by nobody. The answer travels the same way as one to
+ * `agentiz.telegram.ask` (a reply → a comment → the next round). Returns false when there is
+ * nobody to ask: the task did not come from Telegram, or the bot has no token.
+ */
+export async function askAboutSilence(taskId: string, fileNames: string[], logger: NodeContext['logger']): Promise<boolean> {
+  const batch = await AgentTelegramBatch.findOne({ where: { taskId } });
+  if (!batch || fileNames.length === 0) return false;
+  const client = await api();
+  if (!client) return false;
+  const task = await AgentTask.findByPk(taskId);
+  const files = fileNames.map((name) => batch.files?.find((item) => item.fileName === name));
+  const messageId = files.find(Boolean)?.messageId ?? batch.messages?.[0]?.messageId;
+  const message = batch.messages?.find((item) => item.messageId === messageId);
+
+  // A mention goes first so its offset is 0 whatever the rest of the text says.
+  let mention = '';
+  const entities: TelegramMessageEntity[] = [];
+  if (message?.fromUsername) {
+    mention = `@${message.fromUsername}`;
+  } else if (message?.fromUserId) {
+    mention = message.from.replace(/ \(переслано от .*\)$/, '') || 'автор';
+    entities.push({ type: 'text_mention', offset: 0, length: mention.length, user: { id: message.fromUserId } });
+  } else if (message?.from) {
+    mention = message.from.replace(/ \(переслано от .*\)$/, '');
+  }
+  const what = fileNames.length > 1 ? 'в этих видео нет звука' : 'в видео нет звука';
+  const title = task ? ` к задаче «${task.title}»` : '';
+  const question = 'Расскажите, пожалуйста, подробнее: что происходит на видео и что должно получиться?';
+  const opening = mention ? `${mention}, ${what}` : what[0].toUpperCase() + what.slice(1);
+  const text = `${opening}${title} — по кадрам не понять, что именно не так.\n\n${question}\n\n`
+    + 'Ответьте на это сообщение (reply) — ответ попадёт в задачу.';
+  const sent = await client.sendMessage(batch.chatId, text, messageId, entities);
+  await AgentTelegramThread.create({
+    chatId: batch.chatId, messageId: sent.message_id, taskId, kind: 'question', text: `${what}. ${question}`, answeredAt: null,
+  });
+  logger.info(`[agentiz.task.media] задача ${taskId}: нет звука — вопрос отправлен в чат ${batch.chatId}`);
+  return true;
+}
+
 export async function analyze(
   ctx: Pick<NodeContext, 'msg' | 'logger'>,
-  options: { keepOriginal?: boolean } = {},
+  options: { keepOriginal?: boolean; askOnSilence?: boolean } = {},
 ): Promise<WorkflowMsg> {
   const payload = (ctx.msg.payload as Record<string, unknown> | undefined) ?? {};
   const taskId = String(payload.taskId ?? '');
@@ -124,6 +176,8 @@ export async function analyze(
   const config = await transcribeConfig();
   const sections: string[] = [];
   const transcripts: string[] = [];
+  /** Videos whose sound carries no words — what the bot asks the sender about. */
+  const soundless: string[] = [];
   let processed = 0;
 
   for (const source of sources) {
@@ -151,10 +205,12 @@ export async function analyze(
       let transcriptNote = '';
       if (!media.audio) {
         transcriptNote = 'звука в файле нет';
+        if (kind === 'video') soundless.push(source.fileName);
       } else if (media.maxVolumeDb !== null && media.maxVolumeDb < SILENCE_DB) {
         // Sent as is, a speech model answers silence with a confident invention (it once "heard"
         // a Spanish phrase in a screen recording with no microphone) — so it is never asked.
         transcriptNote = 'звук есть, но это тишина (запись без микрофона)';
+        soundless.push(source.fileName);
       } else if (!config.apiKey) {
         transcriptNote = 'расшифровка не настроена';
       } else {
@@ -193,12 +249,23 @@ export async function analyze(
     }
   }
 
+  let askedAboutSound = false;
+  if (soundless.length > 0 && options.askOnSilence !== false) {
+    try {
+      askedAboutSound = await askAboutSilence(taskId, soundless, ctx.logger);
+    } catch (error) {
+      // The frames are already attached; a chat that refused the message must not cost the flow.
+      ctx.logger.warn(`[agentiz.task.media] задача ${taskId}: не удалось спросить про звук — ${(error as Error).message}`);
+    }
+    if (askedAboutSound) sections.push('Звука в видео нет — автору в Telegram задан вопрос, что на нём происходит; ответ придёт комментарием.');
+  }
+
   if (sections.length > 0) {
     const description = `${task.description ?? ''}\n\n${sections.join('\n\n')}`.trim().slice(0, DESCRIPTION_LIMIT);
     await task.update({ description });
   }
   ctx.logger.info(`[agentiz.task.media] задача ${taskId}: разобрано файлов ${processed} из ${sources.length}`);
-  return { ...ctx.msg, payload: { ...payload, mediaCount: processed, transcript: transcripts.join('\n\n') } };
+  return { ...ctx.msg, payload: { ...payload, mediaCount: processed, transcript: transcripts.join('\n\n'), ...(askedAboutSound ? { askedAboutSound: true } : {}) } };
 }
 
 export const taskMediaNode: NodeTypeDefinition = {
@@ -218,6 +285,12 @@ export const taskMediaNode: NodeTypeDefinition = {
         description: 'По умолчанию выключено: после разбора файл удаляется, в описании остаётся ссылка на сообщение в чате',
         default: false,
       },
+      askOnSilence: {
+        type: 'boolean',
+        title: 'Спрашивать, если нет звука',
+        description: 'Видео без звука или с тишиной: бот отвечает на сообщение с видео, отмечает отправителя и просит рассказать подробнее',
+        default: true,
+      },
     },
   },
   external: {
@@ -231,7 +304,8 @@ export const taskMediaNode: NodeTypeDefinition = {
     async dispatch(ctx: NodeContext): Promise<ExternalRef> {
       const ref = `media:${randomUUID()}`;
       const keepOriginal = ctx.config.keepOriginal === true;
-      void trackDetachedWork(finishLater(ref, () => analyze(ctx, { keepOriginal })));
+      const askOnSilence = ctx.config.askOnSilence !== false;
+      void trackDetachedWork(finishLater(ref, () => analyze(ctx, { keepOriginal, askOnSilence })));
       return ref;
     },
   },
