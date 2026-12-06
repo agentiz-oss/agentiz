@@ -583,7 +583,10 @@ export class AgentWorkerApiService {
       await task.update({ status: terminal });
       return { schemaVersion: SCHEMA_VERSION, deduplicated: false, terminalRunStatus: terminal, proposalStatus: 'rejected' };
     }
-    if (payload.status !== 'succeeded' && !hasReviewableChanges) {
+    // A run that succeeded without touching the tree (a check, a "nothing to save" answer) has
+    // nothing to review either. Parking it in `waiting_review` used to hold the directory until a
+    // person rejected an empty proposal, and every later run of that workspace failed meanwhile.
+    if (!hasReviewableChanges && !(payload.status === 'succeeded' && run.pipelineSnapshot.finalAction.requireApproval === true)) {
       const failureReason = payload.errorMessage ?? `Workspace run ${payload.status} without changes to review`;
       // A marker exists here: `workspaceUntouched` above is the only case where the worker failed
       // before creating it.  Keep the reservation until a pinned reset job has removed that marker,
@@ -591,7 +594,7 @@ export class AgentWorkerApiService {
       const cleanupProposal = await AgentWorkspaceProposalService.resetAfterUnreviewableFailure(proposal, failureReason);
       await run.update({ status: payload.status, finishedAt: new Date(), resultSummary: summary || null, errorMessage: payload.errorMessage ?? null, verdict, verdictReason });
       await job.update({ status: payload.status, result: payload as unknown as Record<string, unknown>, lastError: payload.errorMessage ?? null, lockedUntil: null });
-      await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, payload.status);
+      await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, payload.status === 'succeeded' ? 'done' : payload.status);
       await AgentPipelineService.reportToTaskThread(
         run,
         task,

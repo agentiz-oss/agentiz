@@ -136,6 +136,29 @@ describe('AgentWorkerApiService activity emits', () => {
     expect(await AgentActivity.count({ where: { type: 'run.failed' } })).toBe(1);
   });
 
+  it('releases the workspace when a successful run changed nothing', async () => {
+    await setUp({ type: 'commit', targetBranch: { mode: 'current' } });
+
+    await (AgentWorkerApiService as any).applyWorkspacePipelineResult(job, run, task, {
+      ...successPayload(), fileOps: [], patch: undefined,
+    }, 'нечего сохранять');
+
+    expect((await proposal.reload()).status).toBe('reset_queued');
+    expect((await run.reload()).status).toBe('succeeded');
+    expect((await task.reload()).status).toBe('done');
+    expect(await AgentActivity.count({ where: { type: 'proposal.waiting_review' } })).toBe(0);
+  });
+
+  it('still parks an empty successful run when the spec asks for approval', async () => {
+    await setUp({ type: 'commit', requireApproval: true, targetBranch: { mode: 'current' } });
+
+    await (AgentWorkerApiService as any).applyWorkspacePipelineResult(job, run, task, {
+      ...successPayload(), fileOps: [], patch: undefined,
+    }, 'нечего сохранять');
+
+    expect((await proposal.reload()).status).not.toBe('reset_queued');
+  });
+
   it('announces proposal.pushed with the commit when the action job lands', async () => {
     await setUp({ type: 'commit', targetBranch: { mode: 'new' } });
     await proposal.update({ status: 'apply_queued' });
