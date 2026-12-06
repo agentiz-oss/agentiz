@@ -1,10 +1,14 @@
 import { randomInt } from 'crypto';
 import { Op } from 'sequelize';
 import { AgentProject } from '../../app-agentiz/models/AgentProject';
+import { AgentTask } from '../../app-agentiz/models/AgentTask';
+import { MAX_ATTACHMENT_BYTES, storeAttachment } from '../../app-agentiz/lib/taskAttachments';
+import { AgentTaskComment } from '../../app-agentiz/models/AgentTaskComment';
+import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { AgentTelegramBot } from '../models/AgentTelegramBot';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
 import { AgentTelegramLinkCode } from '../models/AgentTelegramLinkCode';
-import { appendMessage, extractMessage } from './batches';
+import { appendMessage, authorOf, extractMessage } from './batches';
 import { api, BOT_ROW_ID } from './bot';
 
 /**
@@ -23,6 +27,7 @@ export type UpdateOutcome =
   | 'linked'
   | 'link_rejected'
   | 'appended'
+  | 'answered'
   | 'ignored_unlinked'
   | 'ignored_empty'
   | 'help'
@@ -164,10 +169,74 @@ export async function handleUpdate(update: Record<string, any>): Promise<UpdateO
     return 'ignored_unlinked';
   }
 
+  // A reply to something the bot said about a task belongs to that task, not to a new batch.
+  const repliedTo = Number(message.reply_to_message?.message_id ?? NaN);
+  if (Number.isFinite(repliedTo)) {
+    const thread = await AgentTelegramThread.findOne({ where: { chatId, messageId: repliedTo } });
+    if (thread) return answer(thread, message);
+  }
+
   // Commands addressed to bots are not content.
   if (text.startsWith('/')) return 'ignored';
   const extracted = extractMessage(message);
   if (!extracted) return 'ignored_empty';
   await appendMessage(chat, extracted);
   return 'appended';
+}
+
+/**
+ * A Telegram reply to the bot's note about a task: a comment in that task's thread, files attached
+ * to the task. The comment is `human` and carries no `runId`, so it raises `agentiz.task.commented`
+ * — the next round of the graph starts from it.
+ */
+async function answer(thread: AgentTelegramThread, message: Record<string, any>): Promise<UpdateOutcome> {
+  const task = await AgentTask.findByPk(thread.taskId);
+  if (!task) return 'ignored';
+  const extracted = extractMessage(message);
+  const author = authorOf(message);
+  const files: string[] = [];
+  if (extracted?.media) {
+    try {
+      const client = await api();
+      if (client) {
+        const content = await client.download(extracted.media.fileId, MAX_ATTACHMENT_BYTES);
+        const stored = await storeAttachment({
+          taskId: task.id,
+          fileName: extracted.media.fileName ?? `${extracted.media.kind}-${extracted.messageId}`,
+          mimeType: extracted.media.mimeType,
+          content,
+          uploadedById: null,
+          uploadedByName: author,
+        });
+        files.push(stored.fileName);
+      }
+    } catch (error) {
+      files.push(`(файл не скачан: ${(error as Error).message})`);
+    }
+  }
+  const text = extracted?.text ?? '';
+  const body = [
+    thread.kind === 'question' ? `Ответ на уточнение из Telegram (${author}):` : `Дополнение из Telegram (${author}):`,
+    text || '(без текста)',
+    files.length ? `Файлы: ${files.join(', ')}` : '',
+  ].filter(Boolean).join('\n\n');
+  // Straight into the model, not AgentTaskService.addComment: that one also starts a pipeline run
+  // for a human comment (spec.triggers.humanComment), and what an answer leads to is the graph's
+  // decision. The model's own @AfterCreate still raises `agentiz.task.commented`.
+  await AgentTaskComment.create({
+    taskId: task.id,
+    authorKind: 'human',
+    authorName: author,
+    authorId: null,
+    runId: null,
+    body,
+    origin: 'local',
+    externalId: null,
+    externalUrl: null,
+    externalCreatedAt: null,
+    meta: { kind: 'telegram.reply', chatId: thread.chatId, messageId: message.message_id, threadKind: thread.kind },
+  } as any);
+  if (thread.kind === 'question' && !thread.answeredAt) await thread.update({ answeredAt: new Date() });
+  await reply(thread.chatId, `Принял, добавил в задачу «${task.title}».`, message.message_id);
+  return 'answered';
 }

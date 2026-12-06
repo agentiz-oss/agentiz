@@ -185,4 +185,15 @@ describe('agentiz.tasks.batch / agentiz.tasks.finish', () => {
     await tasksFinishNode.executor!.execute(context({ action: 'return', returnText: 'ждёт публикации' }, { sourceTaskIds: [a.id] }));
     expect((await AgentTask.findByPk(a.id))!.workflowStatus).toBe('ждёт публикации');
   });
+
+  it('readyText: takes only tasks a triage marked ready, even though their own run left them done', async () => {
+    await task('a', { status: 'done', workflowStatus: 'готово к правке' });
+    await task('b', { status: 'done', workflowStatus: 'готово к правке' });
+    await task('c', { status: 'done', workflowStatus: 'готово к правке' });
+    await task('waiting', { status: 'done', workflowStatus: 'ждём уточнения' });
+    await task('untriaged');
+    const result = await batch({ readyText: 'готово к правке' });
+    expect(result.output).toBe('ready');
+    expect((result.msg.payload as any).count).toBe(3);
+  });
 });

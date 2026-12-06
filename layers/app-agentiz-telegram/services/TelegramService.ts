@@ -6,6 +6,9 @@ import { batchPayload, closeBatch, emitBatch, serializedPerChat } from '../lib/b
 import { BOT_ROW_ID, botRow, ensureWebhook, envToken, publicOrigin, resolveToken, WEBHOOK_PATH } from '../lib/bot';
 import { TelegramApi } from '../lib/telegramApi';
 import { createLinkCode } from '../lib/updates';
+import { ffmpegAvailable } from '../lib/media';
+import { AgentMediaSettings } from '../models/AgentMediaSettings';
+import { MEDIA_ROW_ID, saveTranscribeSettings, transcribeConfig } from '../lib/transcribe';
 
 /**
  * Everything MCP (and later the panel) does with the bot. The token is write-only: nothing here
@@ -52,6 +55,7 @@ export class TelegramService {
       updateCount: row?.updateCount ?? 0,
       lastError: row?.lastError ?? null,
       chats: await AgentTelegramChat.count({ where: { isActive: true } }),
+      media: await TelegramService.mediaStatus(),
       warnings,
     };
   }
@@ -78,6 +82,24 @@ export class TelegramService {
       }
     }
     return { ...result, ...(await TelegramService.status()) };
+  }
+
+  /** Speech-to-text and ffmpeg: what the «Разбор видео» node will be able to do. No key in the answer. */
+  static async mediaStatus(): Promise<Record<string, unknown>> {
+    const config = await transcribeConfig();
+    const row = await AgentMediaSettings.findByPk(MEDIA_ROW_ID);
+    return {
+      ffmpeg: await ffmpegAvailable(),
+      transcription: { configured: Boolean(config.apiKey), keySource: config.keySource, model: config.model, baseUrl: config.baseUrl, language: config.language },
+      lastError: row?.lastError ?? null,
+    };
+  }
+
+  static async setTranscription(values: { apiKey?: string | null; model?: string | null; baseUrl?: string | null; language?: string | null }): Promise<Record<string, unknown>> {
+    if (typeof values.apiKey === 'string' && values.apiKey.trim().length < 20) throw new Error('apiKey слишком короткий');
+    if (typeof values.baseUrl === 'string' && values.baseUrl && !/^https?:\/\//.test(values.baseUrl)) throw new Error('baseUrl должен начинаться с http(s)://');
+    await saveTranscribeSettings(values);
+    return TelegramService.mediaStatus();
   }
 
   static async setupWebhook(): Promise<Record<string, unknown>> {

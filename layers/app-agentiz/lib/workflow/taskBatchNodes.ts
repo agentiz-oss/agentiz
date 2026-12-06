@@ -71,9 +71,16 @@ export async function batchCandidates(input: {
   tags: string[];
   excludeTags: string[];
   limit: number;
+  /** Take only tasks with this text status (set by a triage step), whatever their status. */
+  readyText?: string | null;
 }): Promise<AgentTask[]> {
+  // With a triage step in front, the task has already been through a run of its own (status
+  // `done`), so "fresh" is told by the text status the triage wrote, not by `new`.
+  const where = input.readyText
+    ? { projectId: input.projectId, workflowStatus: input.readyText }
+    : { projectId: input.projectId, status: 'new', workflowStatus: null as string | null };
   const rows = await AgentTask.findAll({
-    where: { projectId: input.projectId, status: 'new', workflowStatus: null },
+    where,
     order: [['createdAt', 'ASC'], ['id', 'ASC']],
     limit: CANDIDATE_SCAN,
   });
@@ -81,6 +88,7 @@ export async function batchCandidates(input: {
   const excluded = new Set(input.excludeTags.map((tag) => tag.toLowerCase()));
   return rows
     .filter((task) => {
+      if (input.readyText && (RUN_OWNED.has(task.status) || task.status === 'cancelled' || task.status === 'ignored')) return false;
       const tags = tagsOf(task);
       if (tags.some((tag) => excluded.has(tag))) return false;
       return wanted.length === 0 || tags.some((tag) => wanted.includes(tag));
@@ -191,6 +199,13 @@ export const tasksBatchNode: NodeTypeDefinition = {
         title: 'Вступление к описанию',
         description: 'Текст перед списком задач — попадает в промпт агента',
       },
+      readyText: {
+        type: 'string',
+        title: 'Брать только со статусом',
+        description:
+          'Текстовый статус, который ставит шаг разбора («готово к правке»). Задано — берутся только такие'
+          + ' задачи, в любом статусе запуска. Пусто — новые задачи без текстового статуса',
+      },
       busyTexts: {
         type: 'string',
         title: 'Ещё занято, если есть статусы',
@@ -236,6 +251,7 @@ export const tasksBatchNode: NodeTypeDefinition = {
         tags: stringList(ctx.config.tags),
         excludeTags: batchTags,
         limit,
+        readyText: String(ctx.config.readyText ?? '').trim() || null,
       });
       if (candidates.length === 0) return wait('новых задач нет', { count: 0 });
 

@@ -97,7 +97,8 @@ WORKDIR /app
 # See the `deps` stage; this is a fresh FROM, so it does not inherit that ENV.
 ENV NODE_OPTIONS=--network-family-autoselection-attempt-timeout=5000
 
-RUN apk add --no-cache python3
+# ffmpeg: the «Разбор видео» workflow node (app-agentiz-telegram/lib/media.ts) cuts frames and audio.
+RUN apk add --no-cache python3 ffmpeg
 RUN npm install -g tsx pm2
 
 ARG NODE_ENV

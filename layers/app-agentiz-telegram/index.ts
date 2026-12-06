@@ -4,7 +4,7 @@ import type { AdminizerRouteMiddleware } from '@nodeknit/app-adminizer';
 import type { IMcpTool } from '@nodeknit/app-mcp';
 import type { NodeTypeDefinition } from '@nodeknit/app-workflow';
 import { migrations } from './migrations';
-import { AgentTelegramBatch, AgentTelegramBot, AgentTelegramChat, AgentTelegramLinkCode } from './models';
+import { AgentMediaSettings, AgentTelegramBatch, AgentTelegramBot, AgentTelegramChat, AgentTelegramLinkCode, AgentTelegramThread } from './models';
 import { ensureWebhook, publicOrigin, resolveToken, TELEGRAM_API_BASE } from './lib/bot';
 import { startSweeper, stopSweeper } from './lib/batches';
 import { telegramWorkflowEvents } from './lib/events';
@@ -34,7 +34,7 @@ export class AppAgentizTelegram extends AbstractApp {
   migrations: Migration[] = migrations.umzug;
 
   @Collection
-  models: any[] = [AgentTelegramBot, AgentTelegramChat, AgentTelegramLinkCode, AgentTelegramBatch];
+  models: any[] = [AgentTelegramBot, AgentTelegramChat, AgentTelegramLinkCode, AgentTelegramBatch, AgentTelegramThread, AgentMediaSettings];
 
   @Collection
   events: any[] = telegramWorkflowEvents;

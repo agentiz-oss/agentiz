@@ -4,9 +4,12 @@ import { trackDetachedWork } from '../../app-agentiz/lib/detachedWork';
 import { storeAttachment } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTaskService } from '../../app-agentiz/services/AgentTaskService';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
+import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { batchFileDiskPath, batchText, batchTitle, claimWindow, DEFAULT_WINDOW_MINUTES, releaseWindow } from './batches';
 import { api } from './bot';
 import { AGENTIZ_TELEGRAM_BATCH, type AgentizTelegramBatchPayload } from './events';
+import { telegramAskNode } from './askNode';
+import { taskMediaNode } from './mediaNode';
 
 /**
  * Two nodes: a trigger on a closed batch, and "make a task of it".
@@ -226,7 +229,14 @@ export const telegramTaskNode: NodeTypeDefinition = {
         const first = batch.messages?.[0];
         try {
           const client = await api();
-          await client?.sendMessage(batch.chatId, `Задача создана: ${title}`, first?.messageId);
+          const sent = await client?.sendMessage(
+            batch.chatId,
+            `Задача создана: ${title}\n\nОтветьте на это сообщение, чтобы дополнить задачу.`,
+            first?.messageId,
+          );
+          if (sent?.message_id) {
+            await AgentTelegramThread.create({ chatId: batch.chatId, messageId: sent.message_id, taskId, kind: 'created', text: title, answeredAt: null });
+          }
         } catch (error) {
           ctx.logger.warn(`[agentiz.telegram.task] ответ в чат не отправлен: ${(error as Error).message}`);
         }
@@ -243,4 +253,4 @@ export const telegramTaskNode: NodeTypeDefinition = {
   },
 };
 
-export const telegramWorkflowNodes: NodeTypeDefinition[] = [telegramTriggerNode, telegramTaskNode];
+export const telegramWorkflowNodes: NodeTypeDefinition[] = [telegramTriggerNode, telegramTaskNode, telegramAskNode, taskMediaNode];

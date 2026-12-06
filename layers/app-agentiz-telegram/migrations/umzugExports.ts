@@ -1,5 +1,6 @@
 import type { Migration } from '@nodeknit/app-manager';
 import { up as upInit, down as downInit } from './umzug/1791000000000_init_telegram';
+import { up as upThreads, down as downThreads } from './umzug/1791000100000_threads_and_media';
 
 /**
  * The hand-written array is what runs — a file in `umzug/` that is not listed here does nothing.
@@ -10,5 +11,11 @@ export const umzugExports: Migration[] = [
     timestamp: 1791000000000,
     up: upInit,
     down: downInit,
+  },
+  {
+    name: 'threads_and_media',
+    timestamp: 1791000100000,
+    up: upThreads,
+    down: downThreads,
   },
 ];

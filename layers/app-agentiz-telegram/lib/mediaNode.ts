@@ -1,0 +1,184 @@
+import fs from 'fs';
+import path from 'path';
+import { randomUUID } from 'crypto';
+import type { ExternalRef, NodeContext, NodeDocumentation, NodeTypeDefinition, WorkflowMsg } from '@nodeknit/app-workflow';
+import { trackDetachedWork } from '../../app-agentiz/lib/detachedWork';
+import { workflowEngine } from '../../app-agentiz/lib/workflow/engineBridge';
+import { AgentTask } from '../../app-agentiz/models/AgentTask';
+import { attachmentDiskPath, listTaskAttachments, storeAttachment } from '../../app-agentiz/lib/taskAttachments';
+import { cleanup, extractMedia, mediaKindOf } from './media';
+import { noteTranscribeError, transcribe, transcribeConfig } from './transcribe';
+
+/**
+ * «Разбор видео»: for every video/voice attachment of the task — frames, a storyboard sheet and the
+ * transcript of its sound, attached back to the task, with the transcript also written into the
+ * description (that is what the agent's prompt is made of).
+ *
+ * Derived files are named after their source (`<name>-storyboard.jpg`, `<name>-frame-01.jpg`,
+ * `<name>-transcript.txt`), which is also how a second pass knows a file is already done: the node
+ * is idempotent, so the comment round can run it again after a reply brought a new video.
+ */
+
+const DERIVED = /-(storyboard\.jpg|frame-\d+\.jpg|transcript\.txt)$/;
+const DESCRIPTION_LIMIT = 60_000;
+
+function baseName(fileName: string): string {
+  return fileName.replace(/\.[^.]+$/, '') || 'media';
+}
+
+const docs: NodeDocumentation = {
+  title: 'Разбор видео',
+  keywords: ['видео', 'ffmpeg', 'раскадровка', 'расшифровка', 'аудио', 'голосовое', 'transcribe'],
+  locale: 'ru',
+  body: `
+## Что делает
+
+Для каждого **видео** и **голосового/аудио** во вложениях задачи (\`msg.payload.taskId\`):
+
+1. ffmpeg достаёт кадры — примерно по одному на 2–3 секунды, от 3 до 12 — и собирает их в одну
+   **раскадровку** (\`<имя>-storyboard.jpg\`), плюс отдельные кадры (\`<имя>-frame-NN.jpg\`);
+2. отделяет звук (моно, 16 кГц) и отдаёт его на **расшифровку**;
+3. прикладывает кадры и \`<имя>-transcript.txt\` к задаче — оригинал остаётся на месте — и
+   дописывает расшифровку в описание задачи, чтобы агент прочитал её в промпте.
+
+Повторный проход ничего не дублирует: уже разобранный файл пропускается.
+
+## Расшифровка
+
+Сервис — в настройке установки, не в графе: \`agentiz.manageTelegram {action:"setTranscription",
+apiKey, model?, baseUrl?, language?}\`. По умолчанию OpenAI \`gpt-4o-transcribe\`; подойдёт любой
+сервис с API OpenAI \`/audio/transcriptions\`. Без ключа узел всё равно делает кадры, а в описание
+пишет, что расшифровки нет.
+
+## Выход
+
+Один — **out**. \`payload.mediaCount\` — сколько файлов разобрано, \`payload.transcript\` —
+все расшифровки подряд (пусто, если медиа не было). Ошибка одного файла — предупреждение в журнале
+и строка в описании, а не упавший флоу.
+`,
+};
+
+
+/** Waits for the engine to park the flow, then runs the work and hands the result back. */
+async function finishLater(ref: string, work: () => Promise<WorkflowMsg>): Promise<void> {
+  // dispatch() returns before the engine records `waiting_external`; completing earlier than that
+  // would be "unknown ref" and the flow would wait forever.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  const engine = workflowEngine();
+  let outcome: { msg?: WorkflowMsg; output?: string; error?: string };
+  try {
+    outcome = { msg: await work(), output: 'out' };
+  } catch (error) {
+    outcome = { error: `Разбор видео: ${(error as Error).message}` };
+  }
+  try {
+    await engine?.completeExternal(ref, outcome);
+  } catch (error) {
+    console.error(`[app-agentiz-telegram] failed to continue the flow after ${ref}:`, error);
+  }
+}
+
+export async function analyze(ctx: Pick<NodeContext, 'msg' | 'logger'>): Promise<WorkflowMsg> {
+  const payload = (ctx.msg.payload as Record<string, unknown> | undefined) ?? {};
+  const taskId = String(payload.taskId ?? '');
+  if (!taskId) throw new Error('agentiz.task.media: в msg.payload нет taskId');
+  const task = await AgentTask.findByPk(taskId);
+  if (!task) throw new Error(`agentiz.task.media: задача ${taskId} не найдена`);
+
+  const attachments = await listTaskAttachments(taskId);
+  const names = new Set(attachments.map((item) => item.fileName));
+  const sources = attachments.filter((item) => !DERIVED.test(item.fileName) && mediaKindOf(item.fileName, item.mimeType));
+  const config = await transcribeConfig();
+  const sections: string[] = [];
+  const transcripts: string[] = [];
+  let processed = 0;
+
+  for (const source of sources) {
+    const base = baseName(source.fileName);
+    if (names.has(`${base}-transcript.txt`) || names.has(`${base}-storyboard.jpg`)) continue;
+    const kind = mediaKindOf(source.fileName, source.mimeType)!;
+    let media;
+    try {
+      media = await extractMedia(attachmentDiskPath(source), kind);
+    } catch (error) {
+      ctx.logger.warn(`[agentiz.task.media] ${source.fileName}: ffmpeg — ${(error as Error).message}`);
+      sections.push(`## Разбор «${source.fileName}»\n\nНе удалось разобрать файл: ${(error as Error).message.split('\n')[0]}`);
+      continue;
+    }
+    try {
+      const attach = async (file: string, fileName: string, mimeType: string) => storeAttachment({
+        taskId, fileName, mimeType, content: await fs.promises.readFile(file), uploadedById: null, uploadedByName: 'разбор видео',
+      });
+      if (media.storyboard) await attach(media.storyboard, `${base}-storyboard.jpg`, 'image/jpeg');
+      for (const [index, frame] of media.frames.entries()) {
+        await attach(frame, `${base}-frame-${String(index + 1).padStart(2, '0')}.jpg`, 'image/jpeg');
+      }
+
+      let transcript = '';
+      let transcriptNote = '';
+      if (!media.audio) {
+        transcriptNote = 'звука в файле нет';
+      } else if (!config.apiKey) {
+        transcriptNote = 'расшифровка не настроена';
+      } else {
+        try {
+          transcript = await transcribe(await fs.promises.readFile(media.audio), `${base}.mp3`, config);
+          await noteTranscribeError(null);
+          transcriptNote = transcript ? '' : 'речь не распознана';
+        } catch (error) {
+          transcriptNote = (error as Error).message;
+          await noteTranscribeError(transcriptNote);
+          ctx.logger.warn(`[agentiz.task.media] ${source.fileName}: ${transcriptNote}`);
+        }
+      }
+      const transcriptFile = path.join(media.workDir, 'transcript.txt');
+      await fs.promises.writeFile(transcriptFile, transcript || `(${transcriptNote})`);
+      await attach(transcriptFile, `${base}-transcript.txt`, 'text/plain');
+
+      const duration = media.duration ? `${Math.round(media.duration)} с` : 'длительность неизвестна';
+      const lines = [`## Разбор «${source.fileName}» (${duration})`];
+      if (media.frames.length > 0) {
+        lines.push(`Кадров: ${media.frames.length}, раскадровка — \`${base}-storyboard.jpg\`, кадры — \`${base}-frame-NN.jpg\`.`);
+      }
+      lines.push(transcript ? `Расшифровка звука:\n\n> ${transcript.replace(/\n/g, '\n> ')}` : `Расшифровки нет: ${transcriptNote}.`);
+      sections.push(lines.join('\n\n'));
+      if (transcript) transcripts.push(`«${source.fileName}»: ${transcript}`);
+      processed += 1;
+    } finally {
+      await cleanup(media);
+    }
+  }
+
+  if (sections.length > 0) {
+    const description = `${task.description ?? ''}\n\n${sections.join('\n\n')}`.trim().slice(0, DESCRIPTION_LIMIT);
+    await task.update({ description });
+  }
+  ctx.logger.info(`[agentiz.task.media] задача ${taskId}: разобрано файлов ${processed} из ${sources.length}`);
+  return { ...ctx.msg, payload: { ...payload, mediaCount: processed, transcript: transcripts.join('\n\n') } };
+}
+
+export const taskMediaNode: NodeTypeDefinition = {
+  type: 'agentiz.task.media',
+  name: 'Разбор видео',
+  description: 'Из видео и голосовых задачи: раскадровка, кадры и расшифровка звука — во вложения и в описание',
+  docs,
+  category: 'Agentiz',
+  kind: 'external',
+  ports: { inputs: 1, outputs: ['out'] },
+  configSchema: { type: 'object', properties: {} },
+  external: {
+    /**
+     * External, not a server node: ffmpeg plus a transcription round trip outlives the engine's
+     * 30-second limit for in-process nodes. The work runs detached and continues the flow through
+     * `completeExternal`, the way `agentiz.pipeline` waits for a worker. A restart in the middle
+     * leaves the flow waiting — `agentiz.cancelWorkflowRun` clears it, and the node is idempotent,
+     * so the next round redoes only what is missing.
+     */
+    async dispatch(ctx: NodeContext): Promise<ExternalRef> {
+      const ref = `media:${randomUUID()}`;
+      void trackDetachedWork(finishLater(ref, () => analyze(ctx)));
+      return ref;
+    },
+  },
+
+};

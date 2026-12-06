@@ -92,7 +92,7 @@ export class TelegramApi {
     return this.call('getWebhookInfo');
   }
 
-  sendMessage(chatId: string | number, text: string, replyTo?: number): Promise<unknown> {
+  sendMessage(chatId: string | number, text: string, replyTo?: number): Promise<{ message_id: number }> {
     return this.call('sendMessage', {
       chat_id: chatId,
       text,

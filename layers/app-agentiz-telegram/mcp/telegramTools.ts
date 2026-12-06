@@ -66,13 +66,18 @@ const manageTelegramTool: IMcpTool = {
     'linkChat {chatId, projectId} — link a chat by its Telegram id directly.',
     'unlinkChat {chatId}.',
     'fireBatch {batchId} — close an open batch now, or re-raise the workflow event of a closed one.',
+    'setTranscription {apiKey?, model?, baseUrl?, language?} — speech-to-text for the «Разбор видео» node (OpenAI /audio/transcriptions shape; default gpt-4o-transcribe). apiKey is write-only; null clears a field.',
   ].join(' '),
   mode: 'protected',
   inputSchema: {
     type: 'object',
     required: ['action'],
     properties: {
-      action: { type: 'string', enum: ['setToken', 'setupWebhook', 'createLinkCode', 'linkChat', 'unlinkChat', 'fireBatch'] },
+      action: { type: 'string', enum: ['setToken', 'setupWebhook', 'createLinkCode', 'linkChat', 'unlinkChat', 'fireBatch', 'setTranscription'] },
+      apiKey: { type: ['string', 'null'] },
+      model: { type: ['string', 'null'] },
+      baseUrl: { type: ['string', 'null'] },
+      language: { type: ['string', 'null'] },
       token: { type: ['string', 'null'] },
       projectId: { type: 'string' },
       chatId: { type: 'string' },
@@ -99,8 +104,12 @@ const manageTelegramTool: IMcpTool = {
         return TelegramService.unlinkChat(requiredString(payload, 'chatId'));
       case 'fireBatch':
         return TelegramService.fireBatch(requiredString(payload, 'batchId'));
+      case 'setTranscription': {
+        const pick = (key: string) => (payload[key] === undefined ? undefined : payload[key] === null ? null : String(payload[key]));
+        return TelegramService.setTranscription({ apiKey: pick('apiKey'), model: pick('model'), baseUrl: pick('baseUrl'), language: pick('language') });
+      }
       default:
-        throw new Error('action must be one of: setToken, setupWebhook, createLinkCode, linkChat, unlinkChat, fireBatch');
+        throw new Error('action must be one of: setToken, setupWebhook, createLinkCode, linkChat, unlinkChat, fireBatch, setTranscription');
     }
   },
 };

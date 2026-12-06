@@ -776,7 +776,11 @@
   `agentiz.tasks.batch` → one umbrella task → `agentiz.pipeline` → `agentiz.tasks.finish`
   (`lib/workflow/taskBatchNodes.ts`); the marker is the `workflowStatus` text «в пачке», and a
   graph that does not end in `tasks.finish` on **every** exit leaves the marker behind and blocks
-  every later batch of that project.
+  every later batch of that project. Video in a task is cut on the **server** (`ffmpeg` in the
+  image) by the external node `agentiz.task.media`, transcribed through an OpenAI-shaped
+  `/audio/transcriptions` endpoint configured by `setTranscription`; a Telegram **reply** to a bot
+  message about a task becomes a comment written straight into `AgentTaskComment` (never via
+  `AgentTaskService.addComment`, which would start a pipeline run by itself).
 - A migration file under `layers/app-agentiz/migrations/umzug/` does nothing until it is also listed
   in `migrations/umzugExports.ts` — that hand-written array, not the directory, is what runs.
 - **On sqlite, `changeColumn` and `removeColumn` corrupt any table that carries a composite unique
