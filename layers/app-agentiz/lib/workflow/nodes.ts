@@ -33,7 +33,7 @@ import {
   taskEventPayload,
 } from './events';
 import { approvalRef, pipelineRunRef } from './engineBridge';
-import { tasksBatchNode, tasksFinishNode } from './taskBatchNodes';
+import { tasksBatchNode, tasksFinishNode, tasksQuietNode } from './taskBatchNodes';
 import {
   approvalDocs,
   notifyDocs,
@@ -1489,4 +1489,5 @@ export const agentizWorkflowNodes: NodeTypeDefinition[] = [
   notifyNode,
   tasksBatchNode,
   tasksFinishNode,
+  tasksQuietNode,
 ];

@@ -13,7 +13,7 @@ import * as agentizModels from '../../models';
 import { AgentProject } from '../../models/AgentProject';
 import { AgentTask } from '../../models/AgentTask';
 import { listTaskAttachments, storeAttachment } from '../taskAttachments';
-import { tasksBatchNode, tasksFinishNode } from './taskBatchNodes';
+import { tasksBatchNode, tasksFinishNode, tasksQuietNode } from './taskBatchNodes';
 
 /**
  * «Накопилось 3 — или старшая ждёт сутки — делаем одним заходом, потом закрываем все».
@@ -144,5 +144,45 @@ describe('agentiz.tasks.batch / agentiz.tasks.finish', () => {
       expect(row!.status).toBe('done');
       expect(row!.workflowStatus).toBe('закрыта');
     }
+  });
+
+  const ago = async (id: string, minutes: number) =>
+    AgentTask.update({ createdAt: new Date(Date.now() - minutes * 60_000) } as any, { where: { id }, silent: true } as any);
+  const quiet = async (config: Record<string, unknown> = {}) =>
+    (await tasksQuietNode.executor!.execute(context({ projectId, tags: 'telegram', ...config }))) as Result;
+
+  it('quiet: publishes done work only after an hour without new tasks and with nothing in flight', async () => {
+    const done = await task('done', { status: 'done', workflowStatus: 'ждёт публикации' });
+    await ago(done.id, 120);
+    expect((await quiet()).output).toBe('ready');
+    expect((await AgentTask.findByPk(done.id))!.workflowStatus).toBe('публикуется');
+  });
+
+  it('quiet: a task that arrived 20 minutes ago holds the publication; a batch in flight too', async () => {
+    const done = await task('done', { status: 'done', workflowStatus: 'ждёт публикации' });
+    await ago(done.id, 120);
+    const fresh = await task('fresh');
+    await ago(fresh.id, 20);
+    const held = await quiet();
+    expect(held.output).toBe('wait');
+    expect((held.msg.payload as any).reason).toContain('20 мин');
+
+    await ago(fresh.id, 90);
+    await AgentTask.update({ workflowStatus: 'в пачке' }, { where: { id: fresh.id } });
+    expect((await quiet()).output).toBe('wait');
+    expect((await AgentTask.findByPk(done.id))!.workflowStatus).toBe('ждёт публикации');
+  });
+
+  it('quiet: nothing to publish is a wait, and a publication in progress blocks a new batch', async () => {
+    expect((await quiet()).output).toBe('wait');
+    await task('a'); await task('b'); await task('c');
+    await task('publishing', { status: 'done', workflowStatus: 'публикуется' });
+    expect((await batch({ busyTexts: 'публикуется' })).output).toBe('wait');
+  });
+
+  it('finish/return with returnText puts the tasks back to the given status', async () => {
+    const a = await task('a', { status: 'done', workflowStatus: 'публикуется' });
+    await tasksFinishNode.executor!.execute(context({ action: 'return', returnText: 'ждёт публикации' }, { sourceTaskIds: [a.id] }));
+    expect((await AgentTask.findByPk(a.id))!.workflowStatus).toBe('ждёт публикации');
   });
 });

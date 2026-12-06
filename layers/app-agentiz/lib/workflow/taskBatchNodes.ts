@@ -10,7 +10,7 @@ import {
   storeAttachment,
 } from '../taskAttachments';
 import type { AgentTaskStatus } from '../../types/agentiz';
-import { tasksBatchDocs, tasksFinishDocs } from './nodeDocs';
+import { tasksBatchDocs, tasksFinishDocs, tasksQuietDocs } from './nodeDocs';
 
 /**
  * «Копим мелкие задачи, потом делаем их одним заходом» — two nodes around one umbrella task.
@@ -191,6 +191,13 @@ export const tasksBatchNode: NodeTypeDefinition = {
         title: 'Вступление к описанию',
         description: 'Текст перед списком задач — попадает в промпт агента',
       },
+      busyTexts: {
+        type: 'string',
+        title: 'Ещё занято, если есть статусы',
+        description:
+          'Через запятую: текстовые статусы задач проекта, при которых новая пачка не собирается.'
+          + ' Статус взятых задач проверяется всегда; сюда — например, «публикуется»',
+      },
       batchTags: {
         type: 'string',
         title: 'Теги сводной задачи',
@@ -218,8 +225,11 @@ export const tasksBatchNode: NodeTypeDefinition = {
       // A previous batch still in flight holds the same directory; a second one would only queue
       // behind it and then fight it over the reservation. Its tasks carry the marker until
       // `agentiz.tasks.finish` closes or returns them.
-      const inFlight = await AgentTask.count({ where: { projectId, workflowStatus: takenText } });
-      if (inFlight > 0) return wait(`предыдущая пачка ещё в работе (${inFlight} задач «${takenText}»)`, { count: 0 });
+      const busyTexts = [...new Set([takenText, ...stringList(ctx.config.busyTexts)])];
+      const inFlight = await AgentTask.count({ where: { projectId, workflowStatus: busyTexts } });
+      if (inFlight > 0) {
+        return wait(`предыдущая пачка ещё в работе (${inFlight} задач «${busyTexts.join('», «')}»)`, { count: 0 });
+      }
 
       const candidates = await batchCandidates({
         projectId,
@@ -291,6 +301,108 @@ export const tasksBatchNode: NodeTypeDefinition = {
   },
 };
 
+const DEFAULT_QUIET_MINUTES = 60;
+const DEFAULT_READY_TEXT = 'ждёт публикации';
+const DEFAULT_PUBLISHING_TEXT = 'публикуется';
+
+export const tasksQuietNode: NodeTypeDefinition = {
+  type: 'agentiz.tasks.quiet',
+  name: 'Затишье: пора публиковать',
+  description: 'Пропускает дальше, когда сделанное ждёт публикации, работа не идёт и новых задач не было N минут',
+  docs: tasksQuietDocs,
+  category: 'Agentiz',
+  kind: 'server',
+  ports: { inputs: 1, outputs: ['ready', 'wait'] },
+  configSchema: {
+    type: 'object',
+    properties: {
+      projectId: { type: 'string', title: 'Проект (id)', description: 'Пусто = проект из msg.payload.projectId' },
+      tags: {
+        type: 'string',
+        title: 'Теги новых задач',
+        description: 'Через запятую: какие новые задачи сбивают затишье. Пусто = любые задачи проекта',
+      },
+      quietMinutes: {
+        type: 'number',
+        title: 'Затишье, минут',
+        description: `Сколько минут не должно появляться новых задач. По умолчанию ${DEFAULT_QUIET_MINUTES}`,
+      },
+      readyText: {
+        type: 'string',
+        title: 'Статус «сделано, ждёт публикации»',
+        description: `Текстовый статус задач, которые публикуем. По умолчанию «${DEFAULT_READY_TEXT}»`,
+      },
+      busyTexts: {
+        type: 'string',
+        title: 'Работа идёт, если есть статусы',
+        description: `Через запятую. По умолчанию «${DEFAULT_TAKEN_TEXT}» — пока пачка в работе, не публикуем`,
+      },
+      publishingText: {
+        type: 'string',
+        title: 'Статус на время публикации',
+        description: `Которым помечаются публикуемые задачи. По умолчанию «${DEFAULT_PUBLISHING_TEXT}»`,
+      },
+    },
+  },
+  executor: {
+    async execute(ctx: NodeContext): Promise<NodeResult> {
+      const previous = (ctx.msg.payload as Record<string, unknown> | undefined) ?? {};
+      const projectId = String(ctx.config.projectId ?? previous.projectId ?? '').trim();
+      if (!projectId) throw new Error('agentiz.tasks.quiet: не указан проект');
+      const quietMinutes = positiveNumber(ctx.config.quietMinutes, DEFAULT_QUIET_MINUTES);
+      const readyText = String(ctx.config.readyText ?? '').trim() || DEFAULT_READY_TEXT;
+      const publishingText = String(ctx.config.publishingText ?? '').trim() || DEFAULT_PUBLISHING_TEXT;
+      const busyTexts = stringList(ctx.config.busyTexts ?? DEFAULT_TAKEN_TEXT);
+      const tags = stringList(ctx.config.tags).map((tag) => tag.toLowerCase());
+      const wait = (reason: string): NodeResult => {
+        ctx.logger.info(`[agentiz.tasks.quiet] проект ${projectId}: ${reason}`);
+        return { msg: { ...ctx.msg, payload: { ...previous, projectId, reason } }, output: 'wait' };
+      };
+
+      const ready = await AgentTask.findAll({ where: { projectId, workflowStatus: readyText }, order: [['createdAt', 'ASC']] });
+      if (ready.length === 0) return wait('публиковать нечего');
+      const inFlight = await AgentTask.count({ where: { projectId, workflowStatus: [...busyTexts, publishingText] } });
+      if (inFlight > 0) return wait(`работа ещё идёт (${inFlight} задач)`);
+
+      // The newest task that counts as "something new arrived": not the batch umbrella, not one
+      // already handled — just the last thing a person asked for.
+      const recent = await AgentTask.findAll({
+        where: { projectId },
+        order: [['createdAt', 'DESC']],
+        limit: 50,
+      });
+      const latest = recent.find((task) => tags.length === 0 || tagsOf(task).some((tag) => tags.includes(tag)));
+      if (latest) {
+        const quietFor = Date.now() - new Date(latest.createdAt).getTime();
+        if (quietFor < quietMinutes * 60_000) {
+          return wait(`последняя задача ${Math.floor(quietFor / 60_000)} мин назад, ждём ${quietMinutes}`);
+        }
+      }
+
+      for (const task of ready) {
+        await task.update({ workflowStatus: publishingText.slice(0, 250), workflowStatusAt: new Date() });
+      }
+      const tasks = ready.map((task) => ({ taskId: task.id, title: task.title }));
+      ctx.logger.info(`[agentiz.tasks.quiet] проект ${projectId}: публикуем ${tasks.length} задач`);
+      return {
+        msg: {
+          ...ctx.msg,
+          payload: {
+            ...previous,
+            projectId,
+            count: tasks.length,
+            tasks,
+            titles: tasks.map((task) => `- ${task.title}`).join('\n'),
+            sourceTaskIds: tasks.map((task) => task.taskId),
+            readyText,
+          },
+        },
+        output: 'ready',
+      };
+    },
+  },
+};
+
 export const tasksFinishNode: NodeTypeDefinition = {
   type: 'agentiz.tasks.finish',
   name: 'Закрыть задачи пачки',
@@ -318,6 +430,11 @@ export const tasksFinishNode: NodeTypeDefinition = {
         title: 'Комментарий в каждую задачу',
         description: 'Шаблон, необязательно: {{payload.summary}}, {{payload.commitUrl}}, {{payload.branch}}',
       },
+      returnText: {
+        type: 'string',
+        title: 'Статус при возврате',
+        description: 'Только для return: какой текстовый статус вернуть задачам. Пусто = снять совсем (задачи снова попадут в пачку)',
+      },
       includeBatchTask: {
         type: 'boolean',
         title: 'И сводную задачу тоже',
@@ -331,6 +448,7 @@ export const tasksFinishNode: NodeTypeDefinition = {
       const payload = (ctx.msg.payload as Record<string, unknown> | undefined) ?? {};
       const action = String(ctx.config.action ?? 'close') === 'return' ? 'return' : 'close';
       const statusText = String(ctx.config.statusText ?? '').trim() || DEFAULT_CLOSED_TEXT;
+      const returnText = String(ctx.config.returnText ?? '').trim() || null;
       const comment = renderTemplate(ctx.config.comment, ctx.msg).trim();
       const ids = stringList(payload.sourceTaskIds);
       if (ctx.config.includeBatchTask !== false && typeof payload.batchTaskId === 'string') {
@@ -351,7 +469,7 @@ export const tasksFinishNode: NodeTypeDefinition = {
           if (id === payload.batchTaskId) {
             if (!RUN_OWNED.has(task.status)) await task.update({ status: 'cancelled', workflowStatus: null });
           } else {
-            await task.update({ workflowStatus: null, workflowStatusAt: new Date() });
+            await task.update({ workflowStatus: returnText, workflowStatusAt: new Date() });
           }
         } else {
           // Instance update: AgentTask's hooks (activity, workflow events) only see that path.
