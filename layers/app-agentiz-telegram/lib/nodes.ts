@@ -1,0 +1,246 @@
+import fs from 'fs';
+import type { NodeContext, NodeDocumentation, NodeResult, NodeTypeDefinition, TriggerBindingContext } from '@nodeknit/app-workflow';
+import { trackDetachedWork } from '../../app-agentiz/lib/detachedWork';
+import { storeAttachment } from '../../app-agentiz/lib/taskAttachments';
+import { AgentTaskService } from '../../app-agentiz/services/AgentTaskService';
+import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
+import { batchFileDiskPath, batchText, batchTitle, claimWindow, DEFAULT_WINDOW_MINUTES, releaseWindow } from './batches';
+import { api } from './bot';
+import { AGENTIZ_TELEGRAM_BATCH, type AgentizTelegramBatchPayload } from './events';
+
+/**
+ * Two nodes: a trigger on a closed batch, and "make a task of it".
+ *
+ * Contributed through the `workflowNodes` collection with type-only imports of app-workflow, same as
+ * the core's nodes — with the engine absent these definitions are simply never read.
+ */
+
+function stringList(value: unknown): string[] {
+  const items = Array.isArray(value) ? value.map((item) => String(item)) : String(value ?? '').split(/[,\n]/);
+  return items.map((item) => item.trim()).filter(Boolean);
+}
+
+/** Idempotent per `listenerKey` — the engine may bind twice on startup (see the core's triggers). */
+const boundTriggers = new Map<string, () => void>();
+
+const triggerDocs: NodeDocumentation = {
+  title: 'Триггер: сообщения из Telegram',
+  keywords: ['telegram', 'телеграм', 'бот', 'чат', 'триггер'],
+  locale: 'ru',
+  body: `
+## Когда срабатывает
+
+Бот Agentiz собирает сообщения привязанного чата в **пачки**: первое сообщение открывает окно на
+\`Окно, минут\` (по умолчанию ${DEFAULT_WINDOW_MINUTES}), всё пришедшее за это время попадает в
+ту же пачку. Окно у чата одно: если чат слушают несколько узлов, действует самое короткое. Когда окно закрылось, бот скачивает
+файлы (видео, фото, документы до 20 МБ) и поднимает событие \`agentiz.telegram.batch\` — на нём
+и срабатывает этот триггер.
+
+Сам бот задач не создаёт: что сделать с пачкой, решает граф. Обычно следующий узел — «Задача из
+Telegram».
+
+## Что в \`payload\`
+
+\`projectId\`, \`batchId\`, \`chatId\`, \`chatTitle\`, \`title\` (первая строка текста),
+\`text\` (все сообщения с авторами и временем), \`messageCount\`, \`fileCount\`, \`authors\`.
+
+## Как привязать чат
+
+В форме узла: «Подключить новый чат» выдаёт одноразовый код. Через MCP то же самое —
+\`agentiz.manageTelegram {action:"createLinkCode", projectId}\`. Бот отвечает в чате «Код
+подтверждён», и чат появляется в списке. Пустой список чатов в узле значит «все чаты проекта», так
+что новый чат начинает работать сразу, без правки графа.
+Ссылка \`t.me/<бот>?startgroup=<код>\` сама добавит бота в выбранную группу; либо добавьте бота
+вручную и отправьте в чат \`/link@<бот> <код>\`. Для групп у бота должен быть выключен privacy
+mode (@BotFather → /setprivacy → Disable) — иначе он видит только команды. В канал бота добавляют
+администратором и публикуют код постом.
+`,
+};
+
+export const telegramTriggerNode: NodeTypeDefinition = {
+  type: 'agentiz.telegram.trigger',
+  name: 'Сообщения из Telegram',
+  description: 'Срабатывает, когда закрылась пачка сообщений привязанного Telegram-чата (окно задаётся в узле)',
+  ui: { module: '/dashboard/modules/AgentizTelegramTriggerForm.js' },
+  docs: triggerDocs,
+  category: 'Agentiz',
+  kind: 'trigger',
+  ports: { inputs: 0, outputs: ['out'] },
+  configSchema: {
+    type: 'object',
+    properties: {
+      projectId: {
+        type: 'string',
+        title: 'Проект (id)',
+        description: 'Пусто = любой проект. Обычно указан: у разных проектов разные чаты',
+      },
+      chatIds: {
+        type: 'string',
+        title: 'Чаты (Telegram id)',
+        description: 'Через запятую. Пусто = любой чат, привязанный к проекту',
+      },
+      windowMinutes: {
+        type: 'number',
+        title: 'Окно, минут',
+        description: `Сколько собирать сообщения в одну пачку с первого сообщения. По умолчанию ${DEFAULT_WINDOW_MINUTES}`,
+      },
+    },
+  },
+  trigger: {
+    bind(ctx: TriggerBindingContext): void {
+      const projectId = String(ctx.config.projectId ?? '').trim();
+      const chatIds = new Set(stringList(ctx.config.chatIds));
+      const minutes = Number(ctx.config.windowMinutes ?? NaN);
+      claimWindow(ctx.listenerKey, {
+        projectId,
+        chatIds: [...chatIds],
+        windowMs: (Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_WINDOW_MINUTES) * 60_000,
+      });
+      boundTriggers.get(ctx.listenerKey)?.();
+      const off = ctx.eventBus.on(AGENTIZ_TELEGRAM_BATCH, (raw) => {
+        const payload = raw as AgentizTelegramBatchPayload | undefined;
+        if (!payload || typeof payload.batchId !== 'string') return;
+        if (projectId && payload.projectId !== projectId) return;
+        if (chatIds.size > 0 && !chatIds.has(payload.chatId)) return;
+        void trackDetachedWork(ctx.fire({ payload })).catch((error) => {
+          console.error(`[app-agentiz-telegram] workflow trigger ${ctx.listenerKey} failed to start:`, error);
+        });
+      });
+      boundTriggers.set(ctx.listenerKey, off);
+    },
+    unbind(ctx: TriggerBindingContext): void {
+      releaseWindow(ctx.listenerKey);
+      boundTriggers.get(ctx.listenerKey)?.();
+      boundTriggers.delete(ctx.listenerKey);
+    },
+  },
+};
+
+const taskDocs: NodeDocumentation = {
+  title: 'Задача из Telegram',
+  keywords: ['telegram', 'задача', 'создать задачу', 'видео'],
+  locale: 'ru',
+  body: `
+## Что делает
+
+Заводит задачу из пачки, которую принёс триггер «Сообщения из Telegram»: название — первая строка
+текста (или шаблон из настроек), описание — все сообщения с авторами и временем, а скачанные файлы
+становятся **вложениями задачи** — агент получит их в папке \`task-files\`.
+
+Пачка запоминает созданную задачу: второй проход того же события (повторный \`refire\`) не заведёт
+вторую.
+
+## Ответ в чат
+
+С включённым «Ответить в чат» бот отвечает на первое сообщение пачки: «Задача создана: …».
+Ошибка отправки ответа задачу не отменяет.
+
+## Дальше
+
+\`payload.taskId\` — новая задача, так что за узлом можно сразу ставить «Пайплайн». Если задачи
+надо копить и делать пачками — ничего не ставьте: их подберёт отдельный флоу с узлом «Пачка задач».
+`,
+};
+
+export const telegramTaskNode: NodeTypeDefinition = {
+  type: 'agentiz.telegram.task',
+  name: 'Задача из Telegram',
+  description: 'Заводит задачу из пачки сообщений: текст в описание, видео и фото во вложения',
+  docs: taskDocs,
+  category: 'Agentiz',
+  kind: 'server',
+  ports: { inputs: 1, outputs: ['out'] },
+  configSchema: {
+    type: 'object',
+    properties: {
+      title: {
+        type: 'string',
+        title: 'Название',
+        description: 'Шаблон не нужен: пусто = первая строка сообщений. Иначе — этот текст, к нему добавится первая строка',
+      },
+      tags: {
+        type: 'string',
+        title: 'Теги',
+        description: 'Через запятую. По умолчанию «telegram» — по нему задачи потом соберёт «Пачка задач»',
+      },
+      reply: {
+        type: 'boolean',
+        title: 'Ответить в чат',
+        description: 'Бот ответит на первое сообщение пачки, что задача создана. По умолчанию включено',
+        default: true,
+      },
+    },
+  },
+  executor: {
+    async execute(ctx: NodeContext): Promise<NodeResult> {
+      const payload = (ctx.msg.payload as Partial<AgentizTelegramBatchPayload> & Record<string, unknown>) ?? {};
+      const batchId = String(payload.batchId ?? '');
+      if (!batchId) throw new Error('agentiz.telegram.task: в msg.payload нет batchId — узел ставится после триггера Telegram');
+      const batch = await AgentTelegramBatch.findByPk(batchId);
+      if (!batch) throw new Error(`agentiz.telegram.task: пачка ${batchId} не найдена`);
+
+      if (batch.taskId) {
+        ctx.logger.info(`[agentiz.telegram.task] пачка ${batchId} уже стала задачей ${batch.taskId}`);
+        return { msg: { ...ctx.msg, payload: { ...payload, taskId: batch.taskId, projectId: batch.projectId } } };
+      }
+
+      const prefix = String(ctx.config.title ?? '').trim();
+      const firstLine = batchTitle(batch.messages ?? []);
+      const title = (prefix ? `${prefix}: ${firstLine}` : firstLine).slice(0, 250);
+      const tags = ctx.config.tags === undefined ? ['telegram'] : stringList(ctx.config.tags);
+      const header = payload.chatTitle ? `Из Telegram-чата «${payload.chatTitle}».` : 'Из Telegram.';
+      const created = await AgentTaskService.create(
+        {
+          projectId: batch.projectId,
+          title,
+          description: `${header}\n\n${batchText(batch.messages ?? [], batch.files)}`,
+          tags,
+        },
+        { id: null, name: 'telegram' },
+      );
+      const taskId = String(created.id ?? '');
+      if (!taskId) throw new Error('agentiz.telegram.task: задача создана без id');
+      // Recorded before the files: a crash halfway leaves a task with fewer files, never two tasks.
+      await batch.update({ taskId });
+
+      let attached = 0;
+      for (const file of batch.files ?? []) {
+        if (!file.storagePath) continue;
+        try {
+          const content = await fs.promises.readFile(batchFileDiskPath(file.storagePath));
+          await storeAttachment({
+            taskId,
+            fileName: file.fileName,
+            mimeType: file.mimeType,
+            content,
+            uploadedById: null,
+            uploadedByName: 'telegram',
+          });
+          attached += 1;
+        } catch (error) {
+          ctx.logger.warn(`[agentiz.telegram.task] файл «${file.fileName}» не приложен: ${(error as Error).message}`);
+        }
+      }
+
+      if (ctx.config.reply !== false) {
+        const first = batch.messages?.[0];
+        try {
+          const client = await api();
+          await client?.sendMessage(batch.chatId, `Задача создана: ${title}`, first?.messageId);
+        } catch (error) {
+          ctx.logger.warn(`[agentiz.telegram.task] ответ в чат не отправлен: ${(error as Error).message}`);
+        }
+      }
+
+      ctx.logger.info(`[agentiz.telegram.task] пачка ${batchId} → задача ${taskId}, файлов ${attached}`);
+      return {
+        msg: {
+          ...ctx.msg,
+          payload: { ...payload, taskId, projectId: batch.projectId, title, attachedFiles: attached },
+        },
+      };
+    },
+  },
+};
+
+export const telegramWorkflowNodes: NodeTypeDefinition[] = [telegramTriggerNode, telegramTaskNode];

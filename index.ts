@@ -12,7 +12,7 @@ import { reserveWorkerApiBody } from "./layers/app-agentiz/lib/workerApiBody";
 process.env.SECRET ??= "secret";
 // Apps started on boot. Everything else found in appsPaths is loaded but stays stopped.
 // Mount order is derived from appDependencies, not from this list.
-process.env.INIT_APPS_TO_ENABLE ??= "app-adminizer;app-mcp;app-workflow;app-agentiz;app-agentiz-gitlab-integration;app-agentiz-github-integration;app-agentiz-webhooks;app-agentiz-mobile-api;app-agentiz-claude-limits;app-agentiz-codex-limits;app-agentiz-site";
+process.env.INIT_APPS_TO_ENABLE ??= "app-adminizer;app-mcp;app-workflow;app-agentiz;app-agentiz-gitlab-integration;app-agentiz-github-integration;app-agentiz-webhooks;app-agentiz-telegram;app-agentiz-mobile-api;app-agentiz-claude-limits;app-agentiz-codex-limits;app-agentiz-site";
 // For local SQLite development, prefer migrations and disable alter-sync.
 // This avoids unstable Sequelize alter behavior on SQLite.
 if (!process.env.DATABASE_URL) {

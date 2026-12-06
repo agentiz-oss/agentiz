@@ -1,0 +1,11 @@
+{
+  "name": "@agentiz/app-agentiz-telegram",
+  "appId": "app-agentiz-telegram",
+  "appName": "App Agentiz Telegram",
+  "version": "1.0.0",
+  "description": "One Telegram bot per installation: chats are linked to projects with a one-time code, messages are gathered into 5-minute batches and each closed batch is raised as a workflow event.",
+  "main": "index.ts",
+  "appDependencies": {
+    "app-agentiz": "*"
+  }
+}

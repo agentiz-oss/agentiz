@@ -50,6 +50,8 @@
     "layers/app-agentiz-github-integration/**/*.tsx",
     "layers/app-agentiz-mobile-api/**/*.ts",
     "layers/app-agentiz-webhooks/**/*.ts",
+    "layers/app-agentiz-telegram/**/*.ts",
+    "layers/app-agentiz-telegram/**/*.tsx",
     "layers/app-agentiz-claude-limits/**/*.ts",
     "layers/app-agentiz-codex-limits/**/*.ts",
     "layers/app-agentiz-site/**/*.ts",

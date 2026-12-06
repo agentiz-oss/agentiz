@@ -1,0 +1,90 @@
+import { Table, Column, Model, DataType, Default } from 'sequelize-typescript';
+import { InferAttributes, InferCreationAttributes, CreationOptional } from 'sequelize';
+import { randomUUID } from 'crypto';
+
+export type TelegramBatchStatus = 'open' | 'closed' | 'failed';
+
+/** One message as the batch keeps it — enough to rebuild the text and to fetch its file. */
+export interface TelegramBatchMessage {
+  messageId: number;
+  date: string;
+  from: string;
+  text: string;
+  media: TelegramMediaRef | null;
+}
+
+export interface TelegramMediaRef {
+  kind: 'photo' | 'video' | 'video_note' | 'animation' | 'document' | 'audio' | 'voice' | 'sticker';
+  fileId: string;
+  fileUniqueId: string;
+  fileName: string | null;
+  mimeType: string | null;
+  size: number | null;
+}
+
+/** A file after the batch closed: either on disk under the batch's directory, or why it is not. */
+export interface TelegramBatchFile {
+  messageId: number;
+  kind: TelegramMediaRef['kind'];
+  fileName: string;
+  mimeType: string | null;
+  size: number | null;
+  /** Relative to the telegram files root. Absent when the download failed or was refused. */
+  storagePath?: string;
+  error?: string;
+}
+
+/**
+ * Messages of one chat gathered over a fixed window: the first message opens it, `closesAt` is
+ * first + 5 minutes, and everything in between lands here. A closed batch is what the workflow
+ * event is raised from.
+ *
+ * Kept in the database rather than in memory so a deploy in the middle of a window loses nothing:
+ * the sweeper closes whatever is overdue when the server comes back.
+ */
+@Table({ tableName: 'agentiz_telegram_batches', timestamps: true })
+export class AgentTelegramBatch extends Model<
+  InferAttributes<AgentTelegramBatch>,
+  InferCreationAttributes<AgentTelegramBatch>
+> {
+  @Default(() => randomUUID())
+  @Column({ type: DataType.STRING, primaryKey: true })
+  declare id: CreationOptional<string>;
+
+  @Column({ type: DataType.STRING, allowNull: false })
+  declare chatId: string;
+
+  @Column({ type: DataType.STRING, allowNull: false })
+  declare projectId: string;
+
+  @Column({ type: DataType.STRING, allowNull: false })
+  declare status: TelegramBatchStatus;
+
+  @Column({ type: DataType.DATE, allowNull: false })
+  declare openedAt: Date;
+
+  @Column({ type: DataType.DATE, allowNull: false })
+  declare closesAt: Date;
+
+  @Column({ type: DataType.DATE, allowNull: true })
+  declare closedAt: Date | null;
+
+  @Column({ type: DataType.JSONB, allowNull: false })
+  declare messages: TelegramBatchMessage[];
+
+  @Column({ type: DataType.JSONB, allowNull: true })
+  declare files: TelegramBatchFile[] | null;
+
+  /** The task a workflow made of this batch, once one did. */
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare taskId: string | null;
+
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare error: string | null;
+
+  @Column({ type: DataType.DATE, defaultValue: DataType.NOW })
+  declare createdAt: CreationOptional<Date>;
+
+  @Column({ type: DataType.DATE, defaultValue: DataType.NOW })
+  declare updatedAt: CreationOptional<Date>;
+}

@@ -11,6 +11,7 @@ const MODULE_STYLESHEET = 'agentiz.css';
 const MODULE_DIRS = [
     'layers/app-agentiz/adminizer/modules',
     'layers/app-agentiz-mobile-api/adminizer/modules',
+    'layers/app-agentiz-telegram/adminizer/modules',
 ];
 
 /**
@@ -179,6 +180,7 @@ export default defineConfig({
         // NodeTypeDefinition.ui. Built here like every other module — the panel serves one
         // directory, dist/modules.
         AgentizRepositoryTriggerForm: path.resolve(__dirname, 'layers/app-agentiz/adminizer/modules/AgentizRepositoryTriggerForm.tsx'),
+        AgentizTelegramTriggerForm: path.resolve(__dirname, 'layers/app-agentiz-telegram/adminizer/modules/AgentizTelegramTriggerForm.tsx'),
         MobileAssistant: path.resolve(__dirname, 'layers/app-agentiz-mobile-api/adminizer/modules/MobileAssistant.tsx'),
         // The workflow canvas is generic and ships inside @nodeknit/app-workflow, but its bundles
         // are built here like every other module: the panel serves one directory, dist/modules.

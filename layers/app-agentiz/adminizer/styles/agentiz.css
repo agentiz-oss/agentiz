@@ -60,6 +60,7 @@
    — what they contribute to «Git-провайдеры» is a `gitProviderPanels` descriptor, not markup. */
 @source "../modules";
 @source "../../../app-agentiz-mobile-api/adminizer/modules";
+@source "../../../app-agentiz-telegram/adminizer/modules";
 
 /*
  * Mapping only — every value comes from the panel's `:root`/`.dark` (adminizer's `app.css`).

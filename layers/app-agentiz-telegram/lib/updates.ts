@@ -1,0 +1,173 @@
+import { randomInt } from 'crypto';
+import { Op } from 'sequelize';
+import { AgentProject } from '../../app-agentiz/models/AgentProject';
+import { AgentTelegramBot } from '../models/AgentTelegramBot';
+import { AgentTelegramChat } from '../models/AgentTelegramChat';
+import { AgentTelegramLinkCode } from '../models/AgentTelegramLinkCode';
+import { appendMessage, extractMessage } from './batches';
+import { api, BOT_ROW_ID } from './bot';
+
+/**
+ * What one delivery from Telegram does. Three things can happen and nothing else:
+ *
+ * 1. a **link command** (`/start CODE`, `/link CODE`, either with `@bot`) binds the chat it came
+ *    from to the code's project and answers in the chat;
+ * 2. a message in a **linked** chat joins that chat's open batch;
+ * 3. everything else is ignored — a chat nobody linked is not ours to read.
+ *
+ * Every outcome is reported back as a short word for the route's log and for tests; the HTTP answer
+ * to Telegram is 200 regardless, because a non-200 only makes Telegram re-deliver the same update.
+ */
+
+export type UpdateOutcome =
+  | 'linked'
+  | 'link_rejected'
+  | 'appended'
+  | 'ignored_unlinked'
+  | 'ignored_empty'
+  | 'help'
+  | 'membership'
+  | 'ignored';
+
+/** 8 chars from an alphabet with no look-alikes — readable aloud, typeable on a phone. */
+const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const CODE_TTL_MS = 30 * 60_000;
+
+export function newLinkCodeValue(): string {
+  let code = '';
+  for (let i = 0; i < 8; i += 1) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
+  return code;
+}
+
+export async function createLinkCode(projectId: string, createdBy: string | null): Promise<AgentTelegramLinkCode> {
+  const project = await AgentProject.findByPk(projectId);
+  if (!project) throw new Error(`Проект ${projectId} не найден`);
+  return AgentTelegramLinkCode.create({
+    code: newLinkCodeValue(),
+    projectId,
+    createdBy,
+    expiresAt: new Date(Date.now() + CODE_TTL_MS),
+    usedAt: null,
+    usedByChatId: null,
+  });
+}
+
+/** `/start CODE`, `/start@bot CODE`, `/link CODE`, `/link@bot CODE`. */
+export function parseLinkCommand(text: string): string | null {
+  const match = /^\/(?:start|link)(?:@\w+)?\s+([A-Za-z0-9_-]{4,64})\s*$/.exec(text.trim());
+  return match ? match[1].toUpperCase() : null;
+}
+
+function chatTitle(chat: Record<string, any>): string | null {
+  return chat.title ?? ([chat.first_name, chat.last_name].filter(Boolean).join(' ') || chat.username || null);
+}
+
+async function reply(chatId: number | string, text: string, replyTo?: number): Promise<void> {
+  try {
+    const client = await api();
+    await client?.sendMessage(chatId, text, replyTo);
+  } catch (error) {
+    // A reply is a courtesy; failing to send it must not fail the link or the append.
+    console.warn(`[app-agentiz-telegram] reply to ${chatId} failed: ${(error as Error).message}`);
+  }
+}
+
+async function link(code: string, message: Record<string, any>): Promise<UpdateOutcome> {
+  const chat = message.chat ?? {};
+  const chatId = String(chat.id);
+  const row = await AgentTelegramLinkCode.findOne({
+    where: { code, usedAt: null, expiresAt: { [Op.gt]: new Date() } },
+  });
+  if (!row) {
+    await reply(chatId, 'Код не подошёл: он неверный, уже использован или истёк. Получите новый в настройках проекта Agentiz.', message.message_id);
+    return 'link_rejected';
+  }
+  const project = await AgentProject.findByPk(row.projectId);
+  if (!project) {
+    await reply(chatId, 'Проект, для которого выдан код, больше не существует.', message.message_id);
+    return 'link_rejected';
+  }
+
+  const linkedBy = message.from
+    ? [message.from.first_name, message.from.last_name].filter(Boolean).join(' ') || message.from.username || null
+    : message.author_signature ?? null;
+  const existing = await AgentTelegramChat.findOne({ where: { chatId } });
+  // A chat belongs to one project; re-linking moves it — that is what sending a new code means.
+  if (existing) {
+    await existing.update({
+      projectId: row.projectId,
+      title: chatTitle(chat),
+      chatType: chat.type ?? null,
+      linkedBy,
+      isActive: true,
+    });
+  } else {
+    await AgentTelegramChat.create({
+      chatId,
+      projectId: row.projectId,
+      title: chatTitle(chat),
+      chatType: chat.type ?? null,
+      linkedBy,
+      isActive: true,
+      lastMessageAt: null,
+    });
+  }
+  await row.update({ usedAt: new Date(), usedByChatId: chatId });
+
+  const privacyHint = chat.type === 'group' || chat.type === 'supergroup'
+    ? '\n\nЧтобы я видел все сообщения, а не только команды: у @BotFather — /setprivacy → Disable (или сделайте меня администратором чата).'
+    : '';
+  await reply(
+    chatId,
+    `Код подтверждён ✅ Чат «${chatTitle(chat) ?? chatId}» привязан к проекту «${project.name}». Дальше сообщения отсюда собираются в пачки и уходят в Agentiz.${privacyHint}`,
+    message.message_id,
+  );
+  return 'linked';
+}
+
+async function noteDelivery(): Promise<void> {
+  await AgentTelegramBot.increment('updateCount', { where: { id: BOT_ROW_ID } }).catch(() => {});
+  await AgentTelegramBot.update({ lastUpdateAt: new Date() }, { where: { id: BOT_ROW_ID } }).catch(() => {});
+}
+
+export async function handleUpdate(update: Record<string, any>): Promise<UpdateOutcome> {
+  await noteDelivery();
+
+  if (update.my_chat_member) {
+    // Added to or removed from a chat. Removal deactivates the link: messages can no longer arrive,
+    // and a linked chat that silently receives nothing is exactly the state nobody notices.
+    const event = update.my_chat_member;
+    const status = String(event.new_chat_member?.status ?? '');
+    if (status === 'left' || status === 'kicked') {
+      await AgentTelegramChat.update({ isActive: false }, { where: { chatId: String(event.chat?.id) } });
+    }
+    return 'membership';
+  }
+
+  const message = update.message ?? update.channel_post;
+  if (!message || !message.chat) return 'ignored';
+  const text = String(message.text ?? '').trim();
+
+  const code = parseLinkCommand(text);
+  if (code) return link(code, message);
+
+  const chatId = String(message.chat.id);
+  const chat = await AgentTelegramChat.findOne({ where: { chatId, isActive: true } });
+  if (!chat) {
+    if (message.chat.type === 'private' && text.startsWith('/')) {
+      await reply(
+        chatId,
+        'Я собираю сообщения из рабочих чатов в задачи Agentiz. Добавьте меня в чат и отправьте туда код привязки из настроек проекта: /link КОД.',
+      );
+      return 'help';
+    }
+    return 'ignored_unlinked';
+  }
+
+  // Commands addressed to bots are not content.
+  if (text.startsWith('/')) return 'ignored';
+  const extracted = extractMessage(message);
+  if (!extracted) return 'ignored_empty';
+  await appendMessage(chat, extracted);
+  return 'appended';
+}

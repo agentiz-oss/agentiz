@@ -1,0 +1,384 @@
+import fs from 'fs';
+import type { NodeContext, NodeResult, NodeTypeDefinition, WorkflowMsg } from '@nodeknit/app-workflow';
+import { AgentTask } from '../../models/AgentTask';
+import { AgentTaskComment } from '../../models/AgentTaskComment';
+import { AgentTaskService } from '../../services/AgentTaskService';
+import {
+  attachmentDiskPath,
+  listTaskAttachments,
+  MAX_ATTACHMENTS_PER_TASK,
+  storeAttachment,
+} from '../taskAttachments';
+import type { AgentTaskStatus } from '../../types/agentiz';
+import { tasksBatchDocs, tasksFinishDocs } from './nodeDocs';
+
+/**
+ * «Копим мелкие задачи, потом делаем их одним заходом» — two nodes around one umbrella task.
+ *
+ * `agentiz.tasks.batch` looks at a project's fresh tasks and, once there are enough of them or the
+ * oldest has waited long enough, folds them into **one** new task: the descriptions one after another,
+ * the attachments copied over. A run is tied to exactly one task, and that is not changed here — the
+ * umbrella is what lets an ordinary `agentiz.pipeline` node do the whole pile in one session.
+ * `agentiz.tasks.finish` then closes (or hands back) every task that went in.
+ *
+ * Which task is "in a batch" is the `workflowStatus` text, the same marker `agentiz.task.next`
+ * recognises its own tasks by — so a person reading the board sees «в пачке» on each of them, and a
+ * second pass of the schedule cannot take them twice.
+ */
+
+const DEFAULT_MIN_COUNT = 3;
+const DEFAULT_MAX_AGE_HOURS = 24;
+const DEFAULT_LIMIT = 20;
+const DEFAULT_TAKEN_TEXT = 'в пачке';
+const DEFAULT_BATCH_TAGS = 'batch';
+const DEFAULT_CLOSED_TEXT = 'закрыта';
+/** Read at most this many fresh tasks to pick from — a guard, not a product decision. */
+const CANDIDATE_SCAN = 500;
+/** Statuses a run owns; a task in one of them is never closed from under it. */
+const RUN_OWNED = new Set<AgentTaskStatus>(['queued', 'running', 'waiting_input']);
+
+function stringList(value: unknown): string[] {
+  const items = Array.isArray(value)
+    ? value.map((item) => String(item))
+    : String(value ?? '').split(/[,\n]/);
+  return items.map((item) => item.trim()).filter(Boolean);
+}
+
+function renderTemplate(template: unknown, msg: WorkflowMsg): string {
+  return String(template ?? '').replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_match, path: string) => {
+    let current: unknown = msg;
+    for (const key of path.split('.')) {
+      if (current === null || current === undefined || typeof current !== 'object') return '';
+      current = (current as Record<string, unknown>)[key];
+    }
+    if (current === null || current === undefined) return '';
+    return typeof current === 'object' ? JSON.stringify(current) : String(current);
+  });
+}
+
+function positiveNumber(value: unknown, fallback: number): number {
+  const parsed = Number(value ?? NaN);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function tagsOf(task: Pick<AgentTask, 'tags'>): string[] {
+  return Array.isArray(task.tags) ? task.tags.map((tag) => String(tag).toLowerCase()) : [];
+}
+
+/** The fresh tasks of a project a batch may take, oldest first. Exported for tests. */
+export async function batchCandidates(input: {
+  projectId: string;
+  tags: string[];
+  excludeTags: string[];
+  limit: number;
+}): Promise<AgentTask[]> {
+  const rows = await AgentTask.findAll({
+    where: { projectId: input.projectId, status: 'new', workflowStatus: null },
+    order: [['createdAt', 'ASC'], ['id', 'ASC']],
+    limit: CANDIDATE_SCAN,
+  });
+  const wanted = input.tags.map((tag) => tag.toLowerCase());
+  const excluded = new Set(input.excludeTags.map((tag) => tag.toLowerCase()));
+  return rows
+    .filter((task) => {
+      const tags = tagsOf(task);
+      if (tags.some((tag) => excluded.has(tag))) return false;
+      return wanted.length === 0 || tags.some((tag) => wanted.includes(tag));
+    })
+    .slice(0, input.limit);
+}
+
+/** The umbrella's description: what the agent reads as its assignment. Exported for tests. */
+export function batchDescription(
+  tasks: Array<{ title: string; description: string | null; files: string[] }>,
+  intro: string,
+): string {
+  const parts: string[] = [];
+  if (intro.trim()) parts.push(intro.trim());
+  parts.push(`Задач в пачке: ${tasks.length}. Сделай их все за один заход.`);
+  tasks.forEach((task, index) => {
+    const lines = [`## ${index + 1}. ${task.title}`];
+    if (task.description?.trim()) lines.push(task.description.trim());
+    if (task.files.length > 0) lines.push(`Файлы: ${task.files.join(', ')}`);
+    parts.push(lines.join('\n\n'));
+  });
+  return parts.join('\n\n');
+}
+
+/**
+ * Copies every attachment of the sources onto the umbrella. One unreadable file is a warning, not a
+ * lost batch: the description still names it, so the agent knows something was there.
+ */
+async function copyAttachments(
+  sources: AgentTask[],
+  targetTaskId: string,
+  warn: (message: string) => void,
+): Promise<number> {
+  let copied = 0;
+  for (const source of sources) {
+    for (const attachment of await listTaskAttachments(source.id)) {
+      if (copied >= MAX_ATTACHMENTS_PER_TASK) {
+        warn(`файл «${attachment.fileName}» задачи ${source.id} не скопирован: в сводной задаче уже ${copied} файлов`);
+        continue;
+      }
+      try {
+        const content = await fs.promises.readFile(attachmentDiskPath(attachment));
+        await storeAttachment({
+          taskId: targetTaskId,
+          fileName: attachment.fileName,
+          mimeType: attachment.mimeType,
+          content,
+          uploadedById: null,
+          uploadedByName: attachment.uploadedByName ?? 'workflow',
+        });
+        copied += 1;
+      } catch (error) {
+        warn(`файл «${attachment.fileName}» задачи ${source.id} не скопирован: ${(error as Error).message}`);
+      }
+    }
+  }
+  return copied;
+}
+
+export const tasksBatchNode: NodeTypeDefinition = {
+  type: 'agentiz.tasks.batch',
+  name: 'Пачка задач',
+  description: 'Собирает накопившиеся задачи в одну сводную, когда их набралось N или старшая ждёт дольше X часов',
+  docs: tasksBatchDocs,
+  category: 'Agentiz',
+  kind: 'server',
+  ports: { inputs: 1, outputs: ['ready', 'wait'] },
+  configSchema: {
+    type: 'object',
+    properties: {
+      projectId: {
+        type: 'string',
+        title: 'Проект (id)',
+        description: 'Пусто = проект из msg.payload.projectId',
+      },
+      tags: {
+        type: 'string',
+        title: 'Теги задач',
+        description: 'Через запятую: брать задачи хотя бы с одним из них. Пусто = любые новые задачи проекта',
+      },
+      minCount: {
+        type: 'number',
+        title: 'Сколько ждать',
+        description: `Сколько задач должно накопиться. По умолчанию ${DEFAULT_MIN_COUNT}`,
+      },
+      maxAgeHours: {
+        type: 'number',
+        title: 'Или не дольше, часов',
+        description: `Если старшая задача ждёт дольше — собрать пачку, сколько бы их ни было. По умолчанию ${DEFAULT_MAX_AGE_HOURS}`,
+      },
+      limit: {
+        type: 'number',
+        title: 'Не больше чем',
+        description: `Сколько задач максимум в одной пачке. По умолчанию ${DEFAULT_LIMIT}`,
+      },
+      takenText: {
+        type: 'string',
+        title: 'Статус взятых задач',
+        description: `Текстовый статус, которым помечаются задачи пачки. По умолчанию «${DEFAULT_TAKEN_TEXT}»`,
+      },
+      title: {
+        type: 'string',
+        title: 'Название сводной задачи',
+        description: 'Шаблон. По умолчанию «Пачка задач: {{payload.count}}»',
+      },
+      intro: {
+        type: 'string',
+        title: 'Вступление к описанию',
+        description: 'Текст перед списком задач — попадает в промпт агента',
+      },
+      batchTags: {
+        type: 'string',
+        title: 'Теги сводной задачи',
+        description:
+          `Через запятую. По умолчанию «${DEFAULT_BATCH_TAGS}». Задачи с этими тегами в пачку не берутся,`
+          + ' и основной граф проекта не должен их подхватывать',
+      },
+    },
+  },
+  executor: {
+    async execute(ctx: NodeContext): Promise<NodeResult> {
+      const previous = (ctx.msg.payload as Record<string, unknown> | undefined) ?? {};
+      const projectId = String(ctx.config.projectId ?? previous.projectId ?? '').trim();
+      if (!projectId) throw new Error('agentiz.tasks.batch: не указан проект');
+      const minCount = Math.floor(positiveNumber(ctx.config.minCount, DEFAULT_MIN_COUNT));
+      const maxAgeHours = positiveNumber(ctx.config.maxAgeHours, DEFAULT_MAX_AGE_HOURS);
+      const limit = Math.floor(positiveNumber(ctx.config.limit, DEFAULT_LIMIT));
+      const takenText = String(ctx.config.takenText ?? '').trim() || DEFAULT_TAKEN_TEXT;
+      const batchTags = stringList(ctx.config.batchTags ?? DEFAULT_BATCH_TAGS);
+      const wait = (reason: string, extra: Record<string, unknown> = {}): NodeResult => {
+        ctx.logger.info(`[agentiz.tasks.batch] проект ${projectId}: ${reason}`);
+        return { msg: { ...ctx.msg, payload: { ...previous, projectId, reason, ...extra } }, output: 'wait' };
+      };
+
+      // A previous batch still in flight holds the same directory; a second one would only queue
+      // behind it and then fight it over the reservation. Its tasks carry the marker until
+      // `agentiz.tasks.finish` closes or returns them.
+      const inFlight = await AgentTask.count({ where: { projectId, workflowStatus: takenText } });
+      if (inFlight > 0) return wait(`предыдущая пачка ещё в работе (${inFlight} задач «${takenText}»)`, { count: 0 });
+
+      const candidates = await batchCandidates({
+        projectId,
+        tags: stringList(ctx.config.tags),
+        excludeTags: batchTags,
+        limit,
+      });
+      if (candidates.length === 0) return wait('новых задач нет', { count: 0 });
+
+      const oldestAgeMs = Date.now() - new Date(candidates[0].createdAt).getTime();
+      const oldEnough = oldestAgeMs >= maxAgeHours * 3_600_000;
+      if (candidates.length < minCount && !oldEnough) {
+        return wait(`${candidates.length} из ${minCount}, старшей ${Math.floor(oldestAgeMs / 60_000)} мин`, {
+          count: candidates.length,
+        });
+      }
+
+      const count = candidates.length;
+      const titleMsg = { ...ctx.msg, payload: { ...previous, projectId, count } };
+      const title = renderTemplate(ctx.config.title, titleMsg).trim() || `Пачка задач: ${count}`;
+
+      // Marked first: if anything below fails, the tasks are visibly «в пачке» with no umbrella
+      // rather than silently taken twice by the next tick.
+      for (const task of candidates) {
+        await task.update({ workflowStatus: takenText.slice(0, 250), workflowStatusAt: new Date() });
+      }
+
+      // The description is written whole at creation: `task.created` fires from that insert, and a
+      // flow listening to it must not read a placeholder.
+      const fileNames = new Map<string, string[]>();
+      for (const task of candidates) {
+        fileNames.set(task.id, (await listTaskAttachments(task.id)).map((attachment) => attachment.fileName));
+      }
+      const description = batchDescription(
+        candidates.map((task) => ({ title: task.title, description: task.description ?? null, files: fileNames.get(task.id) ?? [] })),
+        renderTemplate(ctx.config.intro, titleMsg),
+      );
+      const created = await AgentTaskService.create(
+        { projectId, title: title.slice(0, 250), description, tags: batchTags },
+        { id: null, name: 'workflow' },
+      );
+      const batchTaskId = String(created.id ?? '');
+      if (!batchTaskId) throw new Error('agentiz.tasks.batch: сводная задача создана без id');
+      await copyAttachments(candidates, batchTaskId, (message) => ctx.logger.warn(`[agentiz.tasks.batch] ${message}`));
+
+      const tasks = candidates.map((task) => ({ taskId: task.id, title: task.title }));
+      ctx.logger.info(
+        `[agentiz.tasks.batch] проект ${projectId}: пачка из ${count} задач → сводная задача ${batchTaskId}`
+        + (candidates.length < minCount ? ` (старшая ждёт дольше ${maxAgeHours} ч)` : ''),
+      );
+      return {
+        msg: {
+          ...ctx.msg,
+          payload: {
+            ...previous,
+            projectId,
+            taskId: batchTaskId,
+            title,
+            batchTaskId,
+            count,
+            tasks,
+            sourceTaskIds: tasks.map((task) => task.taskId),
+            takenText,
+          },
+        },
+        output: 'ready',
+      };
+    },
+  },
+};
+
+export const tasksFinishNode: NodeTypeDefinition = {
+  type: 'agentiz.tasks.finish',
+  name: 'Закрыть задачи пачки',
+  description: 'Закрывает (или возвращает в очередь) все задачи, которые ушли в пачку',
+  docs: tasksFinishDocs,
+  category: 'Agentiz',
+  kind: 'server',
+  ports: { inputs: 1, outputs: ['out'] },
+  configSchema: {
+    type: 'object',
+    properties: {
+      action: {
+        title: 'Что сделать',
+        description: '«close» — закрыть (статус done); «return» — снять отметку пачки, чтобы задачи взяла следующая',
+        enum: ['close', 'return'],
+        default: 'close',
+      },
+      statusText: {
+        type: 'string',
+        title: 'Текстовый статус',
+        description: `Только для close. По умолчанию «${DEFAULT_CLOSED_TEXT}»`,
+      },
+      comment: {
+        type: 'string',
+        title: 'Комментарий в каждую задачу',
+        description: 'Шаблон, необязательно: {{payload.summary}}, {{payload.commitUrl}}, {{payload.branch}}',
+      },
+      includeBatchTask: {
+        type: 'boolean',
+        title: 'И сводную задачу тоже',
+        description: 'Закрыть или вернуть заодно msg.payload.batchTaskId. По умолчанию включено',
+        default: true,
+      },
+    },
+  },
+  executor: {
+    async execute(ctx: NodeContext): Promise<NodeResult> {
+      const payload = (ctx.msg.payload as Record<string, unknown> | undefined) ?? {};
+      const action = String(ctx.config.action ?? 'close') === 'return' ? 'return' : 'close';
+      const statusText = String(ctx.config.statusText ?? '').trim() || DEFAULT_CLOSED_TEXT;
+      const comment = renderTemplate(ctx.config.comment, ctx.msg).trim();
+      const ids = stringList(payload.sourceTaskIds);
+      if (ctx.config.includeBatchTask !== false && typeof payload.batchTaskId === 'string') {
+        ids.push(payload.batchTaskId);
+      }
+      if (ids.length === 0) throw new Error('agentiz.tasks.finish: в msg.payload нет sourceTaskIds');
+
+      const finished: string[] = [];
+      for (const id of [...new Set(ids)]) {
+        const task = await AgentTask.findByPk(id);
+        if (!task) {
+          ctx.logger.warn(`[agentiz.tasks.finish] задача ${id} не найдена`);
+          continue;
+        }
+        if (action === 'return') {
+          // The umbrella is not "returned" anywhere — it was born for this batch; it is cancelled so
+          // the board does not keep a second copy of work that will be redone.
+          if (id === payload.batchTaskId) {
+            if (!RUN_OWNED.has(task.status)) await task.update({ status: 'cancelled', workflowStatus: null });
+          } else {
+            await task.update({ workflowStatus: null, workflowStatusAt: new Date() });
+          }
+        } else {
+          // Instance update: AgentTask's hooks (activity, workflow events) only see that path.
+          const update: Record<string, unknown> = { workflowStatus: statusText.slice(0, 250), workflowStatusAt: new Date() };
+          if (!RUN_OWNED.has(task.status)) update.status = 'done';
+          else ctx.logger.warn(`[agentiz.tasks.finish] задача ${id} в статусе ${task.status} — статус не тронут, только текст`);
+          await task.update(update);
+        }
+        if (comment) {
+          await AgentTaskComment.create({
+            taskId: task.id,
+            authorKind: 'system',
+            authorName: 'workflow',
+            authorId: null,
+            runId: null,
+            body: comment,
+            externalId: null,
+            externalUrl: null,
+            // Silent: a flow's bookkeeping must not wake the comment trigger.
+            meta: { kind: 'workflow.status', silent: true, workflowRunId: ctx.runId, nodeId: ctx.nodeId },
+          });
+        }
+        finished.push(id);
+      }
+
+      ctx.logger.info(`[agentiz.tasks.finish] ${action === 'close' ? 'закрыто' : 'возвращено'}: ${finished.length}`);
+      return { msg: { ...ctx.msg, payload: { ...payload, finishedTaskIds: finished, finishAction: action } } };
+    },
+  },
+};

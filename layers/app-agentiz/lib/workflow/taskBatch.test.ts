@@ -1,0 +1,148 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+vi.mock('@nodeknit/app-adminizer', () => ({
+  AdminizerField: (): PropertyDecorator => (_target: object, _key: string | symbol): void => {},
+  AdminizerModel: (): ClassDecorator => (_target: Function): void => {},
+  AbstractNotificationService: class {},
+}));
+import { Sequelize } from 'sequelize-typescript';
+import type { NodeContext, WorkflowMsg } from '@nodeknit/app-workflow';
+import * as agentizModels from '../../models';
+import { AgentProject } from '../../models/AgentProject';
+import { AgentTask } from '../../models/AgentTask';
+import { listTaskAttachments, storeAttachment } from '../taskAttachments';
+import { tasksBatchNode, tasksFinishNode } from './taskBatchNodes';
+
+/**
+ * «Накопилось 3 — или старшая ждёт сутки — делаем одним заходом, потом закрываем все».
+ */
+
+const silentLogger = { debug() {}, info() {}, warn() {}, error() {} };
+
+function context(config: Record<string, unknown>, payload: Record<string, unknown> = {}): NodeContext {
+  return {
+    msg: { payload },
+    config,
+    specId: 'spec-1',
+    runId: 'run-1',
+    nodeId: 'node-1',
+    logger: silentLogger,
+    store: { get: async () => undefined, set: async () => {} },
+    emit: () => {},
+    host: { checkPermission: async () => true, resolveSecret: async () => undefined, notify: async () => {}, now: () => new Date() },
+  };
+}
+
+type Result = { msg: WorkflowMsg; output?: string };
+
+describe('agentiz.tasks.batch / agentiz.tasks.finish', () => {
+  let sequelize: Sequelize;
+  let projectId: string;
+  let tmp: string;
+
+  beforeAll(async () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'batch-'));
+    process.env.AGENTIZ_ATTACHMENTS_DIR = tmp;
+    sequelize = new Sequelize({ dialect: 'sqlite', storage: ':memory:', logging: false, models: Object.values(agentizModels) as any[] });
+  });
+  afterAll(async () => {
+    await sequelize.close();
+    delete process.env.AGENTIZ_ATTACHMENTS_DIR;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  beforeEach(async () => {
+    await sequelize.sync({ force: true });
+    projectId = (await AgentProject.create({ slug: 'op', name: 'open post', isActive: true } as any)).id;
+  });
+
+  let counter = 0;
+  async function task(title: string, extra: Record<string, unknown> = {}): Promise<AgentTask> {
+    counter += 1;
+    return AgentTask.create({
+      projectId,
+      externalId: `local:${counter}`,
+      title,
+      description: `описание ${title}`,
+      status: 'new',
+      priority: 'normal',
+      tags: ['telegram'],
+      ...extra,
+    } as any);
+  }
+
+  const batch = async (config: Record<string, unknown> = {}) =>
+    (await tasksBatchNode.executor!.execute(context({ projectId, tags: 'telegram', ...config }))) as Result;
+
+  it('waits while fewer than minCount fresh tasks exist and the oldest is young', async () => {
+    await task('a');
+    await task('b');
+    const result = await batch();
+    expect(result.output).toBe('wait');
+    expect(await AgentTask.count()).toBe(2);
+  });
+
+  it('folds three tasks into one umbrella with every description and attachment', async () => {
+    const a = await task('a');
+    await task('b');
+    await task('c');
+    await task('not ours', { tags: ['other'] });
+    await storeAttachment({ taskId: a.id, fileName: 'clip.mp4', mimeType: 'video/mp4', content: Buffer.from('video') });
+
+    const result = await batch();
+    expect(result.output).toBe('ready');
+    const payload = result.msg.payload as Record<string, any>;
+    expect(payload.count).toBe(3);
+    expect(payload.sourceTaskIds).toHaveLength(3);
+
+    const umbrella = await AgentTask.findByPk(payload.taskId);
+    expect(umbrella!.tags).toEqual(['batch']);
+    expect(umbrella!.description).toContain('## 1. a');
+    expect(umbrella!.description).toContain('описание c');
+    expect(umbrella!.description).toContain('Файлы: clip.mp4');
+    const files = await listTaskAttachments(umbrella!.id);
+    expect(files.map((file) => file.fileName)).toEqual(['clip.mp4']);
+
+    const marked = await AgentTask.findAll({ where: { workflowStatus: 'в пачке' } });
+    expect(marked).toHaveLength(3);
+  });
+
+  it('takes a single task once the oldest has waited longer than maxAgeHours', async () => {
+    const old = await task('old');
+    await AgentTask.update({ createdAt: new Date(Date.now() - 25 * 3_600_000) } as any, { where: { id: old.id }, silent: true } as any);
+    const result = await batch();
+    expect(result.output).toBe('ready');
+    expect((result.msg.payload as any).count).toBe(1);
+  });
+
+  it('does not start a second batch while the previous one is in flight', async () => {
+    await task('a'); await task('b'); await task('c');
+    expect((await batch()).output).toBe('ready');
+    await task('d'); await task('e'); await task('f');
+    const second = await batch();
+    expect(second.output).toBe('wait');
+    expect((second.msg.payload as any).reason).toContain('предыдущая пачка');
+  });
+
+  it('finish/close marks every source and the umbrella done; finish/return puts sources back', async () => {
+    await task('a'); await task('b'); await task('c');
+    const ready = await batch();
+    const payload = ready.msg.payload as Record<string, any>;
+
+    await tasksFinishNode.executor!.execute(context({ action: 'return' }, payload));
+    expect(await AgentTask.count({ where: { workflowStatus: 'в пачке' } })).toBe(0);
+    expect((await AgentTask.findByPk(payload.batchTaskId))!.status).toBe('cancelled');
+
+    const again = await batch();
+    expect(again.output).toBe('ready');
+    const second = again.msg.payload as Record<string, any>;
+    await tasksFinishNode.executor!.execute(context({ comment: 'сделано' }, second));
+    for (const id of [...second.sourceTaskIds, second.batchTaskId]) {
+      const row = await AgentTask.findByPk(id);
+      expect(row!.status).toBe('done');
+      expect(row!.workflowStatus).toBe('закрыта');
+    }
+  });
+});

@@ -765,6 +765,18 @@
   JSON textarea if any schema property is an array (hence comma-separated strings), and a trigger
   binder must be idempotent per `listenerKey` — the engine can rebind twice concurrently on
   startup, which would otherwise run the flow twice for one task.
+- A Telegram chat reaches Agentiz through `layers/app-agentiz-telegram` (long form:
+  [`docs/guides/telegram-bot.md`](docs/guides/telegram-bot.md)): **one bot per installation**,
+  chats linked to projects by a one-time code, messages gathered into a window counted from the
+  first message whose length is the **trigger node's** `windowMinutes` (default 5; one batch per
+  chat, so the shortest bound node wins), a closed batch raised as `agentiz.telegram.batch` — the bot
+  creates **no task**, the graph does (`agentiz.telegram.task`). The token lives in
+  `agentiz_telegram_bots`, not in app-manager `settings`, because app-manager logs every stored
+  setting's value; `AGENTIZ_TELEGRAM_BOT_TOKEN` still wins. "Do several small tasks in one run" is
+  `agentiz.tasks.batch` → one umbrella task → `agentiz.pipeline` → `agentiz.tasks.finish`
+  (`lib/workflow/taskBatchNodes.ts`); the marker is the `workflowStatus` text «в пачке», and a
+  graph that does not end in `tasks.finish` on **every** exit leaves the marker behind and blocks
+  every later batch of that project.
 - A migration file under `layers/app-agentiz/migrations/umzug/` does nothing until it is also listed
   in `migrations/umzugExports.ts` — that hand-written array, not the directory, is what runs.
 - **On sqlite, `changeColumn` and `removeColumn` corrupt any table that carries a composite unique
