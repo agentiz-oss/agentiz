@@ -18,6 +18,7 @@ from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import multiprocessing
 import os
+import re
 import shutil
 import signal
 import socket
@@ -48,6 +49,7 @@ from .workspace_git import finalize_action, guard_workspace, preflight as worksp
 
 SCHEMA_VERSION = 1
 HEARTBEAT_INTERVAL_SEC = 20
+HEARTBEAT_TIMEOUT_SEC = 15
 DEFAULT_API_URL = "https://agentiz.m42.cx/api/agentiz/worker/v1"
 DEFAULT_SERVER_IMAGE = ""
 CONFIG_VERSION = 1
@@ -290,11 +292,11 @@ def install_service(config_path: Path, no_start: bool) -> None:
 class Client:
     def __init__(self, settings: Settings): self.settings = settings
 
-    def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> tuple[int, Any]:
+    def request(self, method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 70) -> tuple[int, Any]:
         request = Request(f"{self.settings.api_url}{path}", data=json.dumps(body).encode() if body else None, method=method,
                           headers={"Authorization": f"Bearer {self.settings.token}", "Content-Type": "application/json"})
         try:
-            with urlopen(request, timeout=70) as response:
+            with urlopen(request, timeout=timeout) as response:
                 raw = response.read()
                 return response.status, json.loads(raw) if raw else None
         except HTTPError as error:
@@ -316,11 +318,13 @@ class Client:
             "capabilities": {"executors": ["openhands-acp"], "workspaceModes": ["host", "docker"], "workspaceGit": True}})
         return data if status == 200 else None
 
-    def post(self, path: str, job: dict[str, Any], extra: dict[str, Any]) -> Any:
-        return self.request("POST", path, {"schemaVersion": SCHEMA_VERSION, "attempt": job["attempt"], "leaseToken": job["leaseToken"], **extra})[1]
+    def post(self, path: str, job: dict[str, Any], extra: dict[str, Any], timeout: float = 70) -> Any:
+        return self.request("POST", path, {"schemaVersion": SCHEMA_VERSION, "attempt": job["attempt"], "leaseToken": job["leaseToken"], **extra},
+                            timeout=timeout)[1]
 
     def heartbeat(self, job: dict[str, Any]) -> Any:
-        return self.post(f"/jobs/{job['jobId']}/heartbeat", job, {})
+        # Well under the 60 s lease: a heartbeat that waits longer than the lease is already too late.
+        return self.post(f"/jobs/{job['jobId']}/heartbeat", job, {}, timeout=HEARTBEAT_TIMEOUT_SEC)
 
     def report_harness_usage(self, harness_key: str, raw: dict[str, Any] | None,
                              poke: dict[str, Any] | None = None,
@@ -448,7 +452,7 @@ def reasoning_settings(harness: str, model: str | None, level: str | None, note:
     yield model
 
 
-MAX_AGENT_MESSAGE_CHARS = 4_000
+MAX_AGENT_MESSAGE_CHARS = 60_000
 #: A tool call's title is a one-line "what is happening now", not output — a shell command or a
 #: prompt fragment can otherwise run to kilobytes on every progress notification.
 MAX_TOOL_TITLE_CHARS = 300
@@ -692,6 +696,14 @@ def run_bash_fixture(mode: str, command: list[str], settings: Settings, workdir:
         return result.stdout.strip()
 
 
+def is_transient_heartbeat_error(error: Exception) -> bool:
+    """Timeouts, connection errors and 5xx answers: worth retrying. A 4xx means the lease is gone."""
+    if isinstance(error, WorkerError):
+        match = re.search(r"HTTP (\d{3})", str(error))
+        return bool(match) and match.group(1).startswith("5")
+    return isinstance(error, (OSError, TimeoutError))
+
+
 def maintain_lease(client: Client, job: dict[str, Any], stop: threading.Event, failure: list[Exception]) -> None:
     """Keep a claimed job private while a long-running ACP conversation is executing."""
     while not stop.wait(HEARTBEAT_INTERVAL_SEC):
@@ -702,6 +714,11 @@ def maintain_lease(client: Client, job: dict[str, Any], stop: threading.Event, f
                 stop.set()
                 return
         except Exception as error:
+            if is_transient_heartbeat_error(error):
+                # A slow or briefly unreachable server is not a revoked lease. Giving up here used to
+                # stop the heartbeat for good, so one hiccup let the lease expire under a healthy
+                # run. Keep beating: if the lease really was lost, the next answer is a 4xx.
+                continue
             # Never submit a stale success after the server has revoked this lease.
             failure.append(error)
             stop.set()
@@ -876,6 +893,7 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
         # it is the only place a pipeline can put teardown, and teardown that only happens on the
         # happy path is not teardown. The original error is re-raised once the hook is done.
         stage_error: Exception | None = None
+        earlier_stages: list[dict[str, Any]] = []
         try:
             for stage in job.get("stages", []):
                 if heartbeat_failure:
@@ -919,7 +937,7 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
                                                 lambda text, stage_id=stage_id: emit("stage.model", stage_id, text)) as acp_model, \
                                 agent_api_environment(api_env if mode == "host" else {}):
                             status, agent_response = run_openhands(
-                                mode, command, acp_model, build_prompt(stage, job, stage_files), settings, workdir,
+                                mode, command, acp_model, build_prompt(stage, job, stage_files, earlier_stages), settings, workdir,
                                 lambda text: emit("stage.event", stage_id, text),
                                 interaction_broker, collaboration_mode,
                                 on_tool_progress=lambda line, stage_id=stage_id: live.emit("stage.tool", stage_id, line, level="debug"),
@@ -944,6 +962,8 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
                     tokens_line = f"Токены стейджа: {stage_usage[0].get('totalTokens', 0):,}".replace(",", " ")
                     emit("stage.usage", stage_id, tokens_line, level="debug")
                 outputs.append({"executionId": stage_id, "status": "succeeded", "summary": summary, "output": stage_output})
+                if agent_response:
+                    earlier_stages.append({"role": stage.get("role") or kind, "text": redact(agent_response)})
                 # So the stage's last tool line is not written after the line closing the stage.
                 live.drain()
                 emit("stage.completed", stage_id, summary)

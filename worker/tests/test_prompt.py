@@ -68,10 +68,10 @@ class BuildPromptTest(unittest.TestCase):
         self.assertIn("--- run 6 (manual) finished as succeeded ---", text)
 
     def test_a_long_thread_keeps_the_newest_messages_and_says_what_it_dropped(self) -> None:
-        messages = [comment(f"c{index}", f"message {index} " + "x" * 900) for index in range(40)]
+        messages = [comment(f"c{index}", f"message {index} " + "x" * 900) for index in range(MAX_THREAD_CHARS // 900 + 10)]
         text = build_prompt(STAGE, job(primaryPrompt=comment("c99", "do this"), messages=messages))
         self.assertIn("earlier message(s) omitted.", text)
-        self.assertIn("message 39", text)
+        self.assertIn(f"message {MAX_THREAD_CHARS // 900 + 9}", text)
         self.assertNotIn("message 0 ", text)
         self.assertTrue(text.rstrip().endswith("do this"))
 
@@ -102,6 +102,28 @@ class BuildPromptTest(unittest.TestCase):
     def test_no_attachments_leave_the_prompt_untouched(self) -> None:
         self.assertEqual(build_prompt(STAGE, job(), []), build_prompt(STAGE, job()))
         self.assertEqual(build_prompt(STAGE, job(), [{"name": "no-path"}]), build_prompt(STAGE, job()))
+
+    def test_a_later_stage_reads_the_earlier_stage_answer_in_full(self) -> None:
+        report = "## Документ: infra/purchases.md\n" + "строка\n" * 2_000
+        text = build_prompt(STAGE, job(), None, [{"role": "do", "text": report}])
+        self.assertIn("# Earlier stages of this run", text)
+        self.assertIn("--- stage 1 (do) ---", text)
+        self.assertIn(report.strip(), text)
+        self.assertNotIn("truncated", text)
+
+    def test_no_earlier_stages_leave_the_prompt_untouched(self) -> None:
+        self.assertEqual(build_prompt(STAGE, job(), None, []), build_prompt(STAGE, job()))
+        self.assertEqual(build_prompt(STAGE, job(), None, [{"role": "do", "text": ""}]), build_prompt(STAGE, job()))
+
+
+class HeartbeatErrorTest(unittest.TestCase):
+    def test_transient_errors_are_retried_and_a_lost_lease_is_not(self) -> None:
+        from agentiz_worker.main import WorkerError, is_transient_heartbeat_error
+        self.assertTrue(is_transient_heartbeat_error(TimeoutError("timed out")))
+        self.assertTrue(is_transient_heartbeat_error(ConnectionResetError()))
+        self.assertTrue(is_transient_heartbeat_error(WorkerError("POST /jobs/x/heartbeat: HTTP 502: bad gateway")))
+        self.assertFalse(is_transient_heartbeat_error(WorkerError("POST /jobs/x/heartbeat: HTTP 409: Lease does not belong")))
+        self.assertFalse(is_transient_heartbeat_error(ValueError("bad json")))
 
 
 if __name__ == "__main__":

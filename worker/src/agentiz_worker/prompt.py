@@ -17,13 +17,16 @@ from typing import Any
 
 #: Per-message cap. Long enough for a real review comment, short enough that one pasted log cannot
 #: crowd out the instruction the run actually exists for.
-MAX_THREAD_MESSAGE_CHARS = 2_000
+MAX_THREAD_MESSAGE_CHARS = 6_000
 #: Budget for the thread as a whole. The newest messages survive; older ones are dropped as a group
 #: and counted out loud, because a silently shortened history reads exactly like a complete one.
-MAX_THREAD_CHARS = 12_000
+MAX_THREAD_CHARS = 40_000
 #: Only the last few runs carry state worth re-reading; anything older is already summarised in them.
 MAX_PRIOR_RUNS = 3
-MAX_RUN_TEXT_CHARS = 2_000
+MAX_RUN_TEXT_CHARS = 8_000
+#: What an earlier stage of *this* run said. A reviewer judges that answer, so it gets it whole
+#: unless it is absurdly long — the same cap the worker applies when it records the response.
+MAX_STAGE_HANDOFF_CHARS = 60_000
 
 
 def clip(text: str, limit: int) -> str:
@@ -156,7 +159,28 @@ def attachments_block(files: list[Any] | None) -> str:
     return "\n".join(lines)
 
 
-def build_prompt(stage: dict[str, Any], job: dict[str, Any], attachments: list[Any] | None = None) -> str:
+def earlier_stages_block(stages: list[Any] | None) -> str:
+    """Answers of the stages that already ran in this run, in order.
+
+    Without it the second stage (a reviewer, typically) sees the task and the files but not what
+    the first stage actually answered, and judges a report it has never read.
+    """
+    entries = []
+    for index, entry in enumerate(stages or [], start=1):
+        if not isinstance(entry, dict):
+            continue
+        text = _text_of(entry.get("text"))
+        if not text:
+            continue
+        role = _text_of(entry.get("role")) or "stage"
+        entries.append(f"--- stage {index} ({role}) ---\n{clip(text, MAX_STAGE_HANDOFF_CHARS)}")
+    if not entries:
+        return ""
+    return "\n\n".join(["# Earlier stages of this run", *entries])
+
+
+def build_prompt(stage: dict[str, Any], job: dict[str, Any], attachments: list[Any] | None = None,
+                 earlier_stages: list[Any] | None = None) -> str:
     task = job.get("task") if isinstance(job.get("task"), dict) else {}
     conversation = job.get("conversation") if isinstance(job.get("conversation"), dict) else {}
     primary = conversation.get("primaryPrompt") if isinstance(conversation.get("primaryPrompt"), dict) else None
@@ -169,6 +193,7 @@ def build_prompt(stage: dict[str, Any], job: dict[str, Any], attachments: list[A
         attachments_block(attachments),
         prior_runs_block(conversation.get("priorRuns") or []),
         thread_block(conversation.get("messages") or [], primary.get("id") if primary else None),
+        earlier_stages_block(earlier_stages),
     ]
     if instruction:
         # Last, and named: everything above is why the task looks the way it does, this is what to
