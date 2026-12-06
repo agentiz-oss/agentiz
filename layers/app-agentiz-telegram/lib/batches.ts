@@ -335,8 +335,11 @@ export async function closeDueBatches(now: Date = new Date()): Promise<number> {
   return due.length;
 }
 
-/** Downloaded files are a staging area; a task adopted them long ago or never will. */
-const FILE_RETENTION_MS = 14 * 24 * 3_600_000;
+/**
+ * Downloaded files are a staging area. `agentiz.telegram.task` removes a batch's directory itself
+ * once the task has adopted the files; this only collects what no flow ever picked up.
+ */
+const FILE_RETENTION_MS = 3 * 24 * 3_600_000;
 
 export async function pruneOldFiles(now: Date = new Date()): Promise<void> {
   const old = await AgentTelegramBatch.findAll({

@@ -19,12 +19,12 @@ import { AgentMediaSettings, AgentTelegramBatch, AgentTelegramBot, AgentTelegram
 import { AgentTaskComment } from '../app-agentiz/models/AgentTaskComment';
 import { storeAttachment } from '../app-agentiz/lib/taskAttachments';
 import { telegramAskNode } from './lib/askNode';
-import { analyze } from './lib/mediaNode';
+import { analyze, originalReference } from './lib/mediaNode';
 import { execFileSync } from 'child_process';
 import { claimWindow, closeDueBatches, extractMessage, releaseWindow } from './lib/batches';
 import { BOT_ROW_ID, secretMatches } from './lib/bot';
 import { AGENTIZ_TELEGRAM_BATCH } from './lib/events';
-import { telegramTaskNode } from './lib/nodes';
+import { assignNumber, telegramTaskNode } from './lib/nodes';
 import { createLinkCode, handleUpdate, parseLinkCommand } from './lib/updates';
 import { umzugExports } from './migrations/umzugExports';
 
@@ -59,7 +59,7 @@ function fakeTelegram() {
 }
 
 describe('telegram migrations', () => {
-  it('replay on sqlite; only chatId and (chatId, messageId) of a thread are unique', async () => {
+  it('replay on sqlite; only chatId, (chatId, messageId) of a thread and (projectId, number) of a batch are unique', async () => {
     const sequelize = new PlainSequelize({ dialect: 'sqlite', storage: ':memory:', logging: false });
     const context = sequelize.getQueryInterface();
     for (const migration of umzugExports) await migration.up({ context } as never);
@@ -68,7 +68,7 @@ describe('telegram migrations', () => {
       { type: 'SELECT' as never },
     );
     const unique = indexes.filter((index) => /UNIQUE/i.test(index.sql ?? '')).map((index) => index.name);
-    expect(unique.sort()).toEqual(['agentiz_telegram_chats_chat', 'agentiz_telegram_threads_message']);
+    expect(unique.sort()).toEqual(['agentiz_telegram_batches_project_number', 'agentiz_telegram_chats_chat', 'agentiz_telegram_threads_message']);
     await sequelize.close();
   });
 });
@@ -170,7 +170,12 @@ describe('telegram bot', () => {
     const files = await listTaskAttachments(taskId);
     expect(files).toHaveLength(1);
     expect(files[0].sizeBytes).toBe('VIDEO-BYTES'.length);
-    expect(telegram.sent.at(-1)!.text).toContain('Задача создана: Поменять цвет кнопки');
+    expect(telegram.sent.at(-1)!.text).toContain('Задача №1 создана: Поменять цвет кнопки');
+    expect(task!.title).toBe('№1 · Поменять цвет кнопки');
+    expect(task!.description).toContain('задача №1');
+    // The staged copy was a hand-over only: gone once the task owns the file.
+    expect(fs.existsSync(path.join(process.env.AGENTIZ_TELEGRAM_FILES_DIR!, batch.id))).toBe(false);
+    expect((await AgentTelegramBatch.findByPk(batch.id))!.files![0].removed).toBe(true);
 
     const second = await run() as { msg: { payload: any } };
     expect(second.msg.payload.taskId).toBe(taskId);
@@ -266,17 +271,62 @@ describe('telegram bot', () => {
     expect((result.payload as any).mediaCount).toBe(1);
     expect((result.payload as any).transcript).toContain('кнопка не нажимается');
     const names = (await listTaskAttachments(task.id)).map((file) => file.fileName);
-    expect(names).toContain('clip.mp4');
+    // The heavy original is gone, what the agent works from stays.
+    expect(names).not.toContain('clip.mp4');
     expect(names).toContain('clip-storyboard.jpg');
     expect(names).toContain('clip-transcript.txt');
     expect(names.filter((name) => /^clip-frame-\d\d\.jpg$/.test(name)).length).toBeGreaterThanOrEqual(3);
     const description = (await AgentTask.findByPk(task.id))!.description!;
     expect(description).toContain('смотри видео');
     expect(description).toContain('> кнопка не нажимается');
+    expect(description).toContain('оригинал удалён после разбора');
 
     const again = await analyze({ msg: { payload: { taskId: task.id } }, logger: silentLogger });
     expect((again.payload as any).mediaCount).toBe(0);
     expect((await listTaskAttachments(task.id)).length).toBe(names.length);
     fs.rmSync(work, { recursive: true, force: true });
   }, 60_000);
+
+  it('media: a silent audio track is never sent to the speech model; the original is kept with keepOriginal', async () => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), 'vid-'));
+    const video = path.join(work, 'screen.mp4');
+    execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=duration=4:size=320x240:rate=10', '-f', 'lavfi', '-i', 'anullsrc=r=16000:cl=mono',
+      '-shortest', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', video]);
+    await AgentMediaSettings.create({ id: 'default', apiKey: 'sk-test-key-long-enough-0000', model: null, baseUrl: null, language: null, lastError: null });
+    const task = await AgentTask.create({ projectId, externalId: 'local:t4', title: 'Запись экрана', status: 'new', priority: 'normal', tags: ['telegram'] } as any);
+    await storeAttachment({ taskId: task.id, fileName: 'screen.mp4', mimeType: 'video/mp4', content: fs.readFileSync(video) });
+    telegram.fetchMock.mockClear();
+
+    const result = await analyze({ msg: { payload: { taskId: task.id } }, logger: silentLogger }, { keepOriginal: true });
+    expect((result.payload as any).transcript).toBe('');
+    expect(telegram.fetchMock.mock.calls.some(([url]) => String(url).endsWith('/audio/transcriptions'))).toBe(false);
+    expect((await AgentTask.findByPk(task.id))!.description).toContain('это тишина');
+    expect((await listTaskAttachments(task.id)).map((file) => file.fileName)).toContain('screen.mp4');
+    fs.rmSync(work, { recursive: true, force: true });
+  }, 60_000);
+
+  it('media: the reference to a deleted original names the chat, and links a supergroup message', async () => {
+    const task = await AgentTask.create({ projectId, externalId: 'local:t5', title: 'x', status: 'new', priority: 'normal', tags: [] } as any);
+    await AgentTelegramChat.create({ chatId: '-1001234567890', projectId, title: 'bg', chatType: 'supergroup', linkedBy: null, isActive: true, lastMessageAt: null });
+    await AgentTelegramBatch.create({ chatId: '-1001234567890', projectId, status: 'closed', openedAt: new Date(), closesAt: new Date(), closedAt: new Date(), taskId: task.id, error: null,
+      messages: [{ messageId: 42, date: '2026-12-06T12:38:36.000Z', from: 'Иван', text: '', media: null }],
+      files: [{ messageId: 42, kind: 'video', fileName: 'a.mp4', mimeType: null, size: 1 }] });
+    const text = await originalReference(task.id, 'a.mp4');
+    expect(text).toContain('чат «bg»');
+    expect(text).toContain('https://t.me/c/1234567890/42');
+    // A basic group has no message links.
+    await AgentTelegramBatch.update({ chatId: '-5589676203' }, { where: { taskId: task.id } });
+    expect(await originalReference(task.id, 'a.mp4')).not.toContain('https://');
+  });
+
+  it('numbers tasks per project in order, and a repeat call keeps the number', async () => {
+    const make = async (taskId: string) => AgentTelegramBatch.create({ chatId: '-1', projectId, status: 'closed', openedAt: new Date(), closesAt: new Date(), closedAt: new Date(), taskId, error: null, messages: [], files: [] });
+    const a = await make('t1'); const b = await make('t2');
+    expect(await assignNumber(a)).toBe(1);
+    expect(await assignNumber(b)).toBe(2);
+    expect(await assignNumber(a)).toBe(1);
+    const other = (await AgentProject.create({ slug: 'other', name: 'other', isActive: true } as any)).id;
+    const c = await AgentTelegramBatch.create({ chatId: '-2', projectId: other, status: 'closed', openedAt: new Date(), closesAt: new Date(), closedAt: new Date(), taskId: 't3', error: null, messages: [], files: [] });
+    expect(await assignNumber(c)).toBe(1);
+  });
 });

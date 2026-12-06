@@ -53,6 +53,8 @@ export interface ExtractedMedia {
   storyboard: string | null;
   frames: string[];
   audio: string | null;
+  /** Loudest sample of the audio track in dB (0 = full scale); `null` when it could not be measured. */
+  maxVolumeDb: number | null;
   workDir: string;
 }
 
@@ -66,7 +68,7 @@ export function frameCount(duration: number | null): number {
 export async function extractMedia(file: string, kind: MediaKind): Promise<ExtractedMedia> {
   const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agentiz-media-'));
   const info = await probe(file);
-  const result: ExtractedMedia = { duration: info.duration, storyboard: null, frames: [], audio: null, workDir };
+  const result: ExtractedMedia = { duration: info.duration, storyboard: null, frames: [], audio: null, maxVolumeDb: null, workDir };
 
   if (kind === 'video' && info.hasVideo) {
     const count = frameCount(info.duration);
@@ -98,9 +100,29 @@ export async function extractMedia(file: string, kind: MediaKind): Promise<Extra
     // Mono 16 kHz 48 kbit/s: what speech models want, and 25 MB lasts over an hour.
     const audio = path.join(workDir, 'audio.mp3');
     await run(FFMPEG, ['-v', 'error', '-y', '-i', file, '-vn', '-ac', '1', '-ar', '16000', '-b:a', '48k', audio], { timeout: TIMEOUT_MS });
-    if (fs.existsSync(audio) && (await fs.promises.stat(audio)).size > 0) result.audio = audio;
+    if (fs.existsSync(audio) && (await fs.promises.stat(audio)).size > 0) {
+      result.audio = audio;
+      result.maxVolumeDb = await maxVolume(audio);
+    }
   }
   return result;
+}
+
+/**
+ * Below this the track is silence, not speech. A screen recording made without a microphone still
+ * carries an audio stream, digitally silent (-91 dB); real speech peaks around -20…-3 dB.
+ */
+export const SILENCE_DB = -50;
+
+async function maxVolume(audio: string): Promise<number | null> {
+  try {
+    const { stderr } = await run(FFMPEG, ['-v', 'info', '-i', audio, '-af', 'volumedetect', '-f', 'null', '-'], { timeout: 120_000 });
+    const match = /max_volume:\s*(-?[\d.]+|-inf)\s*dB/.exec(String(stderr));
+    if (!match) return null;
+    return match[1] === '-inf' ? -Infinity : Number(match[1]);
+  } catch {
+    return null;
+  }
 }
 
 export async function cleanup(media: ExtractedMedia): Promise<void> {

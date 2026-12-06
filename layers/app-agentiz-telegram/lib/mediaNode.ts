@@ -5,8 +5,10 @@ import type { ExternalRef, NodeContext, NodeDocumentation, NodeTypeDefinition, W
 import { trackDetachedWork } from '../../app-agentiz/lib/detachedWork';
 import { workflowEngine } from '../../app-agentiz/lib/workflow/engineBridge';
 import { AgentTask } from '../../app-agentiz/models/AgentTask';
-import { attachmentDiskPath, listTaskAttachments, storeAttachment } from '../../app-agentiz/lib/taskAttachments';
-import { cleanup, extractMedia, mediaKindOf } from './media';
+import { attachmentDiskPath, deleteAttachment, listTaskAttachments, storeAttachment } from '../../app-agentiz/lib/taskAttachments';
+import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
+import { AgentTelegramChat } from '../models/AgentTelegramChat';
+import { cleanup, extractMedia, mediaKindOf, SILENCE_DB } from './media';
 import { noteTranscribeError, transcribe, transcribeConfig } from './transcribe';
 
 /**
@@ -43,6 +45,18 @@ const docs: NodeDocumentation = {
 
 Повторный проход ничего не дублирует: уже разобранный файл пропускается.
 
+## Что хранится
+
+Оригинал видео — самая тяжёлая часть, поэтому после успешного разбора он **удаляется**, а в описание
+пишется, где его найти: чат, автор, время и (для супергрупп и каналов) ссылка на сообщение.
+Остаются кадры, раскадровка и расшифровка — на видео в 15 секунд это около полумегабайта. Настройка
+«Оставить оригинал видео» отключает удаление. Если разбор не удался, оригинал не трогается.
+
+## Тишина
+
+У записи экрана без микрофона есть аудиодорожка, но она беззвучна. Модель расшифровки на тишине
+выдумывает фразы, поэтому узел сначала измеряет громкость и при тишине расшифровку не заказывает.
+
 ## Расшифровка
 
 Сервис — в настройке установки, не в графе: \`agentiz.manageTelegram {action:"setTranscription",
@@ -78,7 +92,26 @@ async function finishLater(ref: string, work: () => Promise<WorkflowMsg>): Promi
   }
 }
 
-export async function analyze(ctx: Pick<NodeContext, 'msg' | 'logger'>): Promise<WorkflowMsg> {
+/**
+ * Where the original of a video can still be found once its bytes are deleted: the Telegram message
+ * it came in. A `t.me/c/…` link exists only for supergroups and channels (chat id `-100…`); a basic
+ * group has no message links, so there the reference is the chat's name and the sender's time.
+ */
+export async function originalReference(taskId: string, fileName: string): Promise<string> {
+  const batch = await AgentTelegramBatch.findOne({ where: { taskId } });
+  const file = batch?.files?.find((item) => item.fileName === fileName);
+  const message = batch?.messages?.find((item) => item.messageId === file?.messageId);
+  if (!batch || !message) return 'оригинал удалён после разбора';
+  const chat = await AgentTelegramChat.findOne({ where: { chatId: batch.chatId } });
+  const where = chat?.title ? `чат «${chat.title}»` : 'Telegram-чат';
+  const link = batch.chatId.startsWith('-100') ? ` — https://t.me/c/${batch.chatId.slice(4)}/${message.messageId}` : '';
+  return `оригинал удалён после разбора, он остался в Telegram: ${where}, ${message.from}, ${message.date.slice(11, 16)} UTC${link}`;
+}
+
+export async function analyze(
+  ctx: Pick<NodeContext, 'msg' | 'logger'>,
+  options: { keepOriginal?: boolean } = {},
+): Promise<WorkflowMsg> {
   const payload = (ctx.msg.payload as Record<string, unknown> | undefined) ?? {};
   const taskId = String(payload.taskId ?? '');
   if (!taskId) throw new Error('agentiz.task.media: в msg.payload нет taskId');
@@ -118,6 +151,10 @@ export async function analyze(ctx: Pick<NodeContext, 'msg' | 'logger'>): Promise
       let transcriptNote = '';
       if (!media.audio) {
         transcriptNote = 'звука в файле нет';
+      } else if (media.maxVolumeDb !== null && media.maxVolumeDb < SILENCE_DB) {
+        // Sent as is, a speech model answers silence with a confident invention (it once "heard"
+        // a Spanish phrase in a screen recording with no microphone) — so it is never asked.
+        transcriptNote = 'звук есть, но это тишина (запись без микрофона)';
       } else if (!config.apiKey) {
         transcriptNote = 'расшифровка не настроена';
       } else {
@@ -141,6 +178,13 @@ export async function analyze(ctx: Pick<NodeContext, 'msg' | 'logger'>): Promise
         lines.push(`Кадров: ${media.frames.length}, раскадровка — \`${base}-storyboard.jpg\`, кадры — \`${base}-frame-NN.jpg\`.`);
       }
       lines.push(transcript ? `Расшифровка звука:\n\n> ${transcript.replace(/\n/g, '\n> ')}` : `Расшифровки нет: ${transcriptNote}.`);
+      if (!options.keepOriginal) {
+        // Frames, storyboard and transcript are what the agent works from; the original is the
+        // heavy part and stays available in the chat. Deleted only now, after everything derived
+        // was stored — a failure above leaves the original in place.
+        lines.push(`Файл: ${await originalReference(taskId, source.fileName)}.`);
+        await deleteAttachment(source);
+      }
       sections.push(lines.join('\n\n'));
       if (transcript) transcripts.push(`«${source.fileName}»: ${transcript}`);
       processed += 1;
@@ -165,7 +209,17 @@ export const taskMediaNode: NodeTypeDefinition = {
   category: 'Agentiz',
   kind: 'external',
   ports: { inputs: 1, outputs: ['out'] },
-  configSchema: { type: 'object', properties: {} },
+  configSchema: {
+    type: 'object',
+    properties: {
+      keepOriginal: {
+        type: 'boolean',
+        title: 'Оставить оригинал видео',
+        description: 'По умолчанию выключено: после разбора файл удаляется, в описании остаётся ссылка на сообщение в чате',
+        default: false,
+      },
+    },
+  },
   external: {
     /**
      * External, not a server node: ffmpeg plus a transcription round trip outlives the engine's
@@ -176,7 +230,8 @@ export const taskMediaNode: NodeTypeDefinition = {
      */
     async dispatch(ctx: NodeContext): Promise<ExternalRef> {
       const ref = `media:${randomUUID()}`;
-      void trackDetachedWork(finishLater(ref, () => analyze(ctx)));
+      const keepOriginal = ctx.config.keepOriginal === true;
+      void trackDetachedWork(finishLater(ref, () => analyze(ctx, { keepOriginal })));
       return ref;
     },
   },

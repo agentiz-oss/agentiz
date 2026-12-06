@@ -1,11 +1,12 @@
 import fs from 'fs';
+import path from 'path';
 import type { NodeContext, NodeDocumentation, NodeResult, NodeTypeDefinition, TriggerBindingContext } from '@nodeknit/app-workflow';
 import { trackDetachedWork } from '../../app-agentiz/lib/detachedWork';
 import { storeAttachment } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTaskService } from '../../app-agentiz/services/AgentTaskService';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
-import { batchFileDiskPath, batchText, batchTitle, claimWindow, DEFAULT_WINDOW_MINUTES, releaseWindow } from './batches';
+import { batchFileDiskPath, batchText, batchTitle, claimWindow, DEFAULT_WINDOW_MINUTES, releaseWindow, telegramFilesRoot } from './batches';
 import { api } from './bot';
 import { AGENTIZ_TELEGRAM_BATCH, type AgentizTelegramBatchPayload } from './events';
 import { telegramAskNode } from './askNode';
@@ -135,7 +136,10 @@ const taskDocs: NodeDocumentation = {
 
 ## Ответ в чат
 
-С включённым «Ответить в чат» бот отвечает на первое сообщение пачки: «Задача создана: …».
+С включённым «Ответить в чат» бот отвечает на первое сообщение пачки: «Задача №N создана: …».
+
+**Номер** — сквозной по проекту (у задач из Telegram), он же в начале названия: «№12 · Не закрывается
+шторка». Файлы из пачки переходят во вложения задачи, их временная копия после этого удаляется.
 Ошибка отправки ответа задачу не отменяет.
 
 ## Дальше
@@ -144,6 +148,25 @@ const taskDocs: NodeDocumentation = {
 надо копить и делать пачками — ничего не ставьте: их подберёт отдельный флоу с узлом «Пачка задач».
 `,
 };
+
+/**
+ * The next free number in the batch's project. The unique index is the arbiter: two batches racing
+ * for the same number cannot both keep it, and the loser simply takes the next one.
+ */
+export async function assignNumber(batch: AgentTelegramBatch): Promise<number> {
+  if (batch.number) return batch.number;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const max = await AgentTelegramBatch.max<number, AgentTelegramBatch>('number', { where: { projectId: batch.projectId } });
+    const candidate = (Number(max) || 0) + 1;
+    try {
+      await batch.update({ number: candidate });
+      return candidate;
+    } catch (error) {
+      if (attempt === 7) throw error;
+    }
+  }
+  throw new Error('unreachable');
+}
 
 export const telegramTaskNode: NodeTypeDefinition = {
   type: 'agentiz.telegram.task',
@@ -189,9 +212,11 @@ export const telegramTaskNode: NodeTypeDefinition = {
 
       const prefix = String(ctx.config.title ?? '').trim();
       const firstLine = batchTitle(batch.messages ?? []);
-      const title = (prefix ? `${prefix}: ${firstLine}` : firstLine).slice(0, 250);
+      const plainTitle = (prefix ? `${prefix}: ${firstLine}` : firstLine).slice(0, 240);
+      const number = await assignNumber(batch);
+      const title = `№${number} · ${plainTitle}`;
       const tags = ctx.config.tags === undefined ? ['telegram'] : stringList(ctx.config.tags);
-      const header = payload.chatTitle ? `Из Telegram-чата «${payload.chatTitle}».` : 'Из Telegram.';
+      const header = payload.chatTitle ? `Из Telegram-чата «${payload.chatTitle}» (задача №${number}).` : `Из Telegram (задача №${number}).`;
       const created = await AgentTaskService.create(
         {
           projectId: batch.projectId,
@@ -231,22 +256,30 @@ export const telegramTaskNode: NodeTypeDefinition = {
           const client = await api();
           const sent = await client?.sendMessage(
             batch.chatId,
-            `Задача создана: ${title}\n\nОтветьте на это сообщение, чтобы дополнить задачу.`,
+            `Задача №${number} создана: ${plainTitle}\n\nОтветьте на это сообщение, чтобы дополнить задачу.`,
             first?.messageId,
           );
           if (sent?.message_id) {
-            await AgentTelegramThread.create({ chatId: batch.chatId, messageId: sent.message_id, taskId, kind: 'created', text: title, answeredAt: null });
+            await AgentTelegramThread.create({ chatId: batch.chatId, messageId: sent.message_id, taskId, kind: 'created', text: plainTitle, answeredAt: null });
           }
         } catch (error) {
           ctx.logger.warn(`[agentiz.telegram.task] ответ в чат не отправлен: ${(error as Error).message}`);
         }
       }
 
-      ctx.logger.info(`[agentiz.telegram.task] пачка ${batchId} → задача ${taskId}, файлов ${attached}`);
+      // The staged copies were only a hand-over: the task owns its own now. Removed only when every
+      // file made it across — a partial adoption keeps the rest for the sweeper.
+      const staged = (batch.files ?? []).filter((file) => file.storagePath).length;
+      if (staged > 0 && attached === staged) {
+        await fs.promises.rm(path.join(telegramFilesRoot(), batch.id), { recursive: true, force: true }).catch(() => {});
+        await batch.update({ files: (batch.files ?? []).map((file) => (file.storagePath ? { ...file, storagePath: undefined, removed: true } : file)) });
+      }
+
+      ctx.logger.info(`[agentiz.telegram.task] пачка ${batchId} → задача №${number} (${taskId}), файлов ${attached}`);
       return {
         msg: {
           ...ctx.msg,
-          payload: { ...payload, taskId, projectId: batch.projectId, title, attachedFiles: attached },
+          payload: { ...payload, taskId, projectId: batch.projectId, title, taskNumber: number, attachedFiles: attached },
         },
       };
     },

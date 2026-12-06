@@ -29,8 +29,10 @@ export interface TelegramBatchFile {
   fileName: string;
   mimeType: string | null;
   size: number | null;
-  /** Relative to the telegram files root. Absent when the download failed or was refused. */
+  /** Relative to the telegram files root. Absent when the download failed, was refused or the task already took the file. */
   storagePath?: string;
+  /** The staged copy was deleted after the task adopted it. */
+  removed?: boolean;
   error?: string;
 }
 
@@ -74,6 +76,14 @@ export class AgentTelegramBatch extends Model<
 
   @Column({ type: DataType.JSONB, allowNull: true })
   declare files: TelegramBatchFile[] | null;
+
+  /**
+   * The task's number in its project, counted over the tasks made of Telegram batches: «№12».
+   * What the bot says in the chat and what the task's title starts with, so a person and an agent
+   * name the same thing. Unique per project (index `agentiz_telegram_batches_project_number`).
+   */
+  @Column({ type: DataType.INTEGER, allowNull: true })
+  declare number: number | null;
 
   /** The task a workflow made of this batch, once one did. */
   @Column({ type: DataType.STRING, allowNull: true })
