@@ -347,3 +347,76 @@ def test_recovery_also_rewinds_a_commit_the_abandoned_proposal_made(tmp_path: Pa
     assert git(repo, "rev-parse", report["recovered"]["abandonedRef"]) == agent_head
     git(repo, "stash", "apply", report["recovered"]["stashSha"])
     assert (repo / "left-over.txt").exists()
+
+
+def _advance_remote(tmp_path: Path, remote: Path, name: str, content: str) -> str:
+    """Another role pushes to the shared branch while this proposal is under review."""
+    other = tmp_path / f"other-{name.replace('/', '-')}"
+    if not other.exists():
+        git(tmp_path, "clone", str(remote), str(other))
+        git(other, "config", "user.name", "Other Role")
+        git(other, "config", "user.email", "other@example.test")
+    git(other, "pull", "-q", "--ff-only")
+    (other / name).parent.mkdir(parents=True, exist_ok=True)
+    (other / name).write_text(content)
+    git(other, "add", "-A")
+    git(other, "commit", "-m", f"other role: {name}")
+    git(other, "push", "origin", "main")
+    return git(other, "rev-parse", "HEAD")
+
+
+def _reviewed_action(repo: Path, prop: dict, marker: dict, root: Path) -> dict:
+    changes = collect_changes(repo, marker["baseSha"])
+    record_tree(root, marker, changes["treeSha"], 1)
+    return {**prop, **marker, "expectedTreeSha": changes["treeSha"], "targetMode": "current",
+            "commitMessage": "Reviewed change"}
+
+
+def test_current_branch_push_rebases_over_a_neighbour_that_pushed_first(tmp_path: Path) -> None:
+    """The shared hq branch moving during review is normal; the approved change must still land."""
+    repo, remote = fixture(tmp_path)
+    prop, repository = proposal(repo)
+    root, marker = preflight(repo, prop, repository)
+    (repo / "web.md").write_text("site plan\n")
+    action = _reviewed_action(repo, prop, marker, root)
+    neighbour = _advance_remote(tmp_path, remote, "ads.md", "ads plan\n")
+
+    result = run_action(repo, "workspace_commit_push", action, repository)
+
+    tip = git(remote, "rev-parse", "refs/heads/main")
+    assert result["commitSha"] == tip
+    assert git(remote, "rev-parse", f"{tip}^") == neighbour
+    assert git(remote, "show", f"{tip}:web.md") == "site plan"
+    assert git(remote, "show", f"{tip}:ads.md") == "ads plan"
+    # A retry before the server acknowledged the result still recognises the delivered commit,
+    # even after yet another role pushed on top of it.
+    _advance_remote(tmp_path, remote, "content.md", "content plan\n")
+    assert run_action(repo, "workspace_commit_push", action, repository)["commitSha"] == result["commitSha"]
+
+
+def test_current_branch_push_refuses_a_conflicting_moved_base_and_keeps_the_commit(tmp_path: Path) -> None:
+    repo, remote = fixture(tmp_path)
+    prop, repository = proposal(repo)
+    root, marker = preflight(repo, prop, repository)
+    (repo / "README.md").write_text("our edit\n")
+    action = _reviewed_action(repo, prop, marker, root)
+    remote_tip = _advance_remote(tmp_path, remote, "README.md", "their edit\n")
+
+    with pytest.raises(WorkspaceGitError, match="conflicts"):
+        run_action(repo, "workspace_commit_push", action, repository)
+
+    assert git(remote, "rev-parse", "refs/heads/main") == remote_tip
+    assert git(repo, "status", "--porcelain") == ""
+    assert git(repo, "show", "HEAD:README.md") == "our edit"
+    assert not (repo / ".git" / "rebase-merge").exists()
+
+
+def test_new_branch_push_still_refuses_a_moved_base(tmp_path: Path) -> None:
+    repo, remote = fixture(tmp_path)
+    prop, repository = proposal(repo)
+    root, marker = preflight(repo, prop, repository)
+    (repo / "web.md").write_text("site plan\n")
+    action = {**_reviewed_action(repo, prop, marker, root), "targetMode": "new", "targetBranch": "agentiz/x"}
+    _advance_remote(tmp_path, remote, "ads.md", "ads plan\n")
+    with pytest.raises(WorkspaceGitError, match="moved"):
+        run_action(repo, "workspace_commit_push", action, repository)

@@ -30,6 +30,13 @@ def _git(repo: Path, args: list[str], check: bool = True) -> str:
     return result.stdout.strip()
 
 
+def _git_try(repo: Path, args: list[str]) -> tuple[int, str]:
+    """Like `_git`, but hands back the exit code instead of raising — for commands whose failure is an answer."""
+    result = subprocess.run(["git", *args], cwd=str(repo), text=True, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, check=False, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    return result.returncode, redact_git_output(result.stdout).strip()
+
+
 def redact_git_output(value: str) -> str:
     return re.sub(r"(https?://)[^/@\s]+@", r"\1", value)
 
@@ -319,6 +326,41 @@ def _keep_abandoned_commits(root: Path, proposal_id: str, head: str, base_sha: s
     return ref
 
 
+def _remote_contains(root: Path, remote: str, branch: str, commit_sha: str) -> bool:
+    """True when the remote branch has moved on *past* the commit — others pushed after us, which is fine."""
+    if _git_try(root, ["fetch", "--no-tags", remote, f"refs/heads/{branch}"])[0]:
+        return False
+    return _git_try(root, ["merge-base", "--is-ancestor", commit_sha, "FETCH_HEAD"])[0] == 0
+
+
+#: How many times a push rejected because the branch moved is rebased and retried.
+PUSH_ATTEMPTS = 3
+
+
+def _rebase_onto_remote(root: Path, remote: str, branch: str) -> str:
+    """Puts the reviewed commit on top of whatever the remote branch has become, or refuses.
+
+    Several roles share one branch, so the branch moving between review and delivery is the normal
+    case, not an exception: refusing it stranded every approved change the moment a neighbour
+    pushed first. The reviewed *change* is what was approved, and Git replays it exactly when it
+    applies cleanly — the same thing a person does with `pull --rebase`. When it does not apply,
+    nothing is guessed: the rebase is aborted, the commit stays as it was, and the error says so.
+    """
+    _git(root, ["fetch", "--no-tags", remote, f"refs/heads/{branch}"])
+    upstream = _git(root, ["rev-parse", "FETCH_HEAD"])
+    head = _git(root, ["rev-parse", "HEAD"])
+    if _git(root, ["merge-base", upstream, head]) == upstream:
+        return head
+    code, output = _git_try(root, [*_stash_identity(root), "rebase", upstream])
+    if code:
+        _git_try(root, ["rebase", "--abort"])
+        raise WorkspaceGitError(
+            "Remote base branch moved and the reviewed change conflicts with it; rebase aborted,"
+            f" commit {head[:12]} kept: {output[-300:]}",
+        )
+    return _git(root, ["rev-parse", "HEAD"])
+
+
 def run_action(path: Path, job_kind: str, proposal: dict[str, Any], repository: dict[str, Any] | None) -> dict[str, Any]:
     with workspace_lock(path) as root:
         # A reset that cannot run is a reservation that cannot be released, so every check below
@@ -352,7 +394,9 @@ def run_action(path: Path, job_kind: str, proposal: dict[str, Any], repository: 
         if marker.get("actionCompleted") == "push" and job_kind == "workspace_commit_push":
             commit_sha = str(marker.get("commitSha") or "")
             target = str(marker.get("targetBranch") or "")
-            if not commit_sha or _ls_remote(root, str(proposal.get("remote") or "origin"), target) != commit_sha:
+            remote = str(proposal.get("remote") or "origin")
+            if not commit_sha or (_ls_remote(root, remote, target) != commit_sha
+                                  and not _remote_contains(root, remote, target, commit_sha)):
                 raise WorkspaceGitError("Marker says push completed, but the remote branch does not contain that commit")
             return {"summary": f"Pushed {commit_sha[:12]} to {target}", "commitSha": commit_sha, "targetBranch": target}
         _git(root, ["add", "-A"])
@@ -421,10 +465,12 @@ def run_action(path: Path, job_kind: str, proposal: dict[str, Any], repository: 
         else:
             if _git(root, ["rev-parse", "HEAD"]) != proposal.get("baseSha"):
                 raise WorkspaceGitError("Workspace HEAD is not the proposal base")
-            remote_base = _ls_remote(root, remote, str(proposal.get("baseBranch")))
-            if remote_base != proposal.get("remoteBaseSha"):
-                raise WorkspaceGitError("Remote base branch moved since the reviewed diff")
             if mode == "new":
+                # A new branch starts from the reviewed base, so a moved base is still worth refusing
+                # there; on the current branch it is handled by rebasing below.
+                remote_base = _ls_remote(root, remote, str(proposal.get("baseBranch")))
+                if remote_base != proposal.get("remoteBaseSha"):
+                    raise WorkspaceGitError("Remote base branch moved since the reviewed diff")
                 if not target:
                     raise WorkspaceGitError("New target branch is empty")
                 if _ls_remote(root, remote, target):
@@ -440,7 +486,20 @@ def run_action(path: Path, job_kind: str, proposal: dict[str, Any], repository: 
 
         destination = target if mode == "new" else str(proposal.get("baseBranch"))
         args = ["push"] + (["-u"] if mode == "new" else []) + [remote, f"HEAD:refs/heads/{destination}"]
-        _git(root, args)
+        if mode == "new":
+            _git(root, args)
+        else:
+            for attempt in range(PUSH_ATTEMPTS):
+                rebased = _rebase_onto_remote(root, remote, destination)
+                if rebased != commit_sha:
+                    commit_sha = rebased
+                    marker["commitSha"] = commit_sha
+                    _save_marker(root, marker)
+                code, output = _git_try(root, args)
+                if not code:
+                    break
+                if attempt == PUSH_ATTEMPTS - 1:
+                    raise WorkspaceGitError(f"git push failed after {PUSH_ATTEMPTS} attempts: {output}")
         if mode == "new":
             _git(root, ["checkout", "-f", str(proposal.get("baseBranch"))])
         marker["actionCompleted"] = "push"
