@@ -2,11 +2,14 @@ import { col, fn, Op } from 'sequelize';
 import { AgentActivity } from '../../models/AgentActivity';
 import { AgentProject } from '../../models/AgentProject';
 import { AgentTask } from '../../models/AgentTask';
+import { AgentHarnessSubscription } from '../../models/AgentHarnessSubscription';
 import { AgentWorker } from '../../models/AgentWorker';
+import { AgentWorkerHarness } from '../../models/AgentWorkerHarness';
+import { subscriptionView } from '../capacityViews';
 import { activityTypes } from '../notifications/activityTypes';
-import { panelActor, requestAccessCache } from '../access/panelGuard';
+import { hasGlobalToken, panelActor, requestAccessCache } from '../access/panelGuard';
 import { projectIdsForUser } from '../access/projectAccess';
-import { PROJECT_TOKENS } from '../access/tokens';
+import { GLOBAL_TOKENS, PROJECT_TOKENS } from '../access/tokens';
 import { listRuns } from '../runBoard';
 import { taskViewStatuses } from '../taskViews';
 import { panelInbox, type PanelInboxItem } from './inboxPanel';
@@ -59,6 +62,29 @@ export interface OverviewActivityRow {
   href: string | null;
 }
 
+/** One machine a subscription is bound on, as the budget block names it. */
+export interface BudgetMachine {
+  workerId: string;
+  workerName: string;
+  harnessKey: string;
+  /** The binding's own state, ordered the way `workerHarnessView` orders it. */
+  state: 'disabled' | 'unauthorized' | 'exhausted' | 'available';
+  contactState: 'online' | 'offline' | 'never_contacted';
+}
+
+/**
+ * «Бюджет» — what is left on every subscription and which machines draw on it.
+ *
+ * The numbers are `subscriptionView` — the very object «Обвязки и лимиты» paints its cards from —
+ * so the overview cannot say «осталось 40 %» while that screen says 35. Machines are listed per
+ * subscription because a limit belongs to the account and every machine on it stops together;
+ * a binding with no subscription is listed apart, since nothing is known about its quota at all.
+ */
+export interface OverviewBudget {
+  subscriptions: Array<ReturnType<typeof subscriptionView> & { machines: BudgetMachine[] }>;
+  unassigned: BudgetMachine[];
+}
+
 export interface PanelOverview {
   /**
    * The two facts of a project the page prop does not carry (it is `{id, slug, name}` for every
@@ -71,6 +97,11 @@ export interface PanelOverview {
   /** Runs in flight, straight out of `listRuns().active`. */
   running: any[];
   activity: OverviewActivityRow[];
+  /**
+   * Null on a project's overview (a subscription belongs to no project) and for a person who may
+   * not open «Обвязки и лимиты» — the budget is that screen's data and carries its gate with it.
+   */
+  budget: OverviewBudget | null;
 }
 
 /** Which task statuses «открытая задача» means — the board's own «Открытые» tab, not a copy of it. */
@@ -138,6 +169,48 @@ async function workerCounts(projectId: string | null): Promise<{ online: number;
   };
 }
 
+/**
+ * Three reads for the whole fleet — subscriptions, bindings, machines — rather than
+ * `workerCapacity`, which also loads the latest sample and the job counts per binding: the
+ * overview needs none of that, and it is the page every session opens first.
+ */
+async function budgetOverview(): Promise<OverviewBudget> {
+  const [subscriptions, bindings, workers] = await Promise.all([
+    AgentHarnessSubscription.findAll({ order: [['name', 'ASC']] }),
+    AgentWorkerHarness.findAll({ order: [['harnessKey', 'ASC']] }),
+    AgentWorker.findAll({ where: { status: { [Op.ne]: 'revoked' } }, order: [['name', 'ASC']] }),
+  ]);
+  const workerById = new Map(workers.map((worker) => [worker.id, worker]));
+  const subscriptionById = new Map(subscriptions.map((subscription) => [subscription.id, subscription]));
+
+  const machinesBy = new Map<string | null, BudgetMachine[]>();
+  for (const binding of bindings) {
+    const worker = workerById.get(binding.workerId);
+    if (!worker) continue; // a revoked machine draws on nothing
+    const subscription = binding.subscriptionId ? subscriptionById.get(binding.subscriptionId) ?? null : null;
+    const machine: BudgetMachine = {
+      workerId: worker.id,
+      workerName: worker.name,
+      harnessKey: binding.harnessKey,
+      state: !binding.enabled ? 'disabled'
+        : binding.needsLogin() ? 'unauthorized'
+          : subscription?.isExhausted() ? 'exhausted' : 'available',
+      contactState: worker.contactState(),
+    };
+    const key = subscription ? subscription.id : null;
+    machinesBy.set(key, [...(machinesBy.get(key) ?? []), machine]);
+  }
+  const byName = (a: BudgetMachine, b: BudgetMachine) => a.workerName.localeCompare(b.workerName);
+
+  return {
+    subscriptions: subscriptions.map((subscription) => ({
+      ...subscriptionView(subscription),
+      machines: (machinesBy.get(subscription.id) ?? []).sort(byName),
+    })),
+    unassigned: (machinesBy.get(null) ?? []).sort(byName),
+  };
+}
+
 /** The shared half: everything is the same question asked of one project or of all of them. */
 async function build(
   req: any,
@@ -145,7 +218,8 @@ async function build(
   project: AgentProject | null,
 ): Promise<PanelOverview> {
   const projectId = project?.id ?? null;
-  const [inbox, runs, openTasks, workers, activity, activeProjects] = await Promise.all([
+  const showBudget = !project && hasGlobalToken(req, GLOBAL_TOKENS.workersManage);
+  const [inbox, runs, openTasks, workers, activity, activeProjects, budget] = await Promise.all([
     panelInbox(req),
     projectId ? listRuns(projectId) : listRuns('', projectIds),
     projectIds.length > 0
@@ -156,6 +230,7 @@ async function build(
     projectIds.length > 0
       ? AgentProject.count({ where: { id: { [Op.in]: projectIds }, isActive: true } })
       : Promise.resolve(0),
+    showBudget ? budgetOverview() : Promise.resolve(null),
   ]);
 
   // One project's overview shows one project's rows; the inbox itself is always collected over
@@ -177,6 +252,7 @@ async function build(
     attention: attention.slice(0, ATTENTION_LIMIT),
     running: runs.active,
     activity,
+    budget,
   };
 }
 

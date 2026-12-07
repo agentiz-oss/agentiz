@@ -232,7 +232,7 @@ const BLOCK_WORDS: Record<HarnessBinding['state'], string> = {
  * sentence a person sees. The bar fills with the number printed beside it while the colour follows
  * the *spent* share either way, so a nearly empty «осталось» bar is the alarming one.
  */
-function windowReading(window: HarnessWindow): { text: string; fill: number | null; spent: number | null } {
+export function windowReading(window: HarnessWindow): { text: string; fill: number | null; spent: number | null } {
   const spent = typeof window.usedPercent === 'number'
     ? Math.min(Math.max(Math.round(window.usedPercent), 0), 100)
     : null;
@@ -251,7 +251,7 @@ function windowReading(window: HarnessWindow): { text: string; fill: number | nu
  * than a single window — the plain time left reads fine at that scale, and the session window
  * would otherwise report a count of itself.
  */
-function fullSessionWindows(window: HarnessWindow): string | null {
+export function fullSessionWindows(window: HarnessWindow): string | null {
   const length = window.sessionWindowMinutes;
   if (!window.resetsAt || !length || length <= 0) return null;
   const left = Math.floor((new Date(window.resetsAt).getTime() - Date.now()) / 60_000);
@@ -289,7 +289,7 @@ function alignmentLabel(subscription: Subscription): string {
 
 const METER_TONES = { default: 'bg-chart-1', warn: 'bg-warning', danger: 'bg-destructive' } as const;
 
-function Meter({ percent, tone = 'default' }: { percent: number; tone?: keyof typeof METER_TONES }) {
+export function Meter({ percent, tone = 'default' }: { percent: number; tone?: keyof typeof METER_TONES }) {
   return (
     <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
       <div className={cn('h-full rounded-full', METER_TONES[tone])} style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
