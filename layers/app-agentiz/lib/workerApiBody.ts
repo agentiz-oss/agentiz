@@ -8,7 +8,16 @@ export const WORKER_API_BASE = '/api/agentiz/worker/v1';
  * operation with its content plus the binary patch), which outgrows a megabyte as soon as an agent
  * writes real documents; the server applies its own, stricter limits to what it stores.
  */
-export const WORKER_API_MAX_BODY = process.env.AGENTIZ_WORKER_API_MAX_BODY ?? '25mb';
+export const WORKER_API_MAX_BODY = process.env.AGENTIZ_WORKER_API_MAX_BODY ?? '400mb';
+
+/**
+ * Largest patch a run may hand back whole. Above it the patch is truncated and the proposal can no
+ * longer be approved, so it has to fit real deliverables: a design with its sources, a prototype with
+ * screenshots and a scroll recording. The worker is told this number in `job.limits.maxPatchBytes`
+ * (it used to fall back to its own 5 MB). The body limit above is sized for it: one result carries
+ * the files (base64), the binary patch and the patch again as base64 — about 3.5× the raw changes.
+ */
+export const MAX_PATCH_BYTES = Number(process.env.AGENTIZ_MAX_PATCH_BYTES) || 96 * 1024 * 1024;
 
 export function workerApiJsonBody(): RequestHandler {
   return express.json({ limit: WORKER_API_MAX_BODY });

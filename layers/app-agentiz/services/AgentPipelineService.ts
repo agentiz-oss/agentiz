@@ -1,3 +1,4 @@
+import { MAX_PATCH_BYTES } from '../lib/workerApiBody';
 import { AgentProject } from '../models/AgentProject';
 import { AgentRole } from '../models/AgentRole';
 import { AgentRun } from '../models/AgentRun';
@@ -1082,7 +1083,7 @@ export class AgentWorkerJobBuilder {
       hooks: this.buildHooks(run, task, project, stages.length, repository, workspace),
       finalAction: run.pipelineSnapshot.finalAction,
       validation: { commands: [], timeoutSec: 1800 },
-      limits: { jobTimeoutSec: 3600, maxOutputBytes: 10485760 },
+      limits: { jobTimeoutSec: 3600, maxOutputBytes: 10485760, maxPatchBytes: MAX_PATCH_BYTES },
     };
   }
 

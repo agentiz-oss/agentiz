@@ -1,3 +1,4 @@
+import { MAX_PATCH_BYTES } from '../lib/workerApiBody';
 import { issueRunToken } from '../lib/agentApi/runToken';
 import { agentApiLevel } from '../lib/agentApi/level';
 import { createHash, randomUUID } from 'crypto';
@@ -482,7 +483,7 @@ export class AgentWorkerApiService {
   ): Promise<AgentRunDiff | null> {
     if (ops.length === 0 && !payload.patch && !payload.patchBase64 && !job.proposalId) return null;
 
-    const limit = Number(process.env.AGENTIZ_MAX_PATCH_BYTES ?? 5 * 1024 * 1024);
+    const limit = MAX_PATCH_BYTES;
     const rawBytes = payload.patchBase64 ? Buffer.from(payload.patchBase64, 'base64') : Buffer.from(payload.patch ?? '', 'utf8');
     const actualSize = rawBytes.length;
     const computedHash = createHash('sha256').update(rawBytes).digest('hex');
