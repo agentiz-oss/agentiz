@@ -478,7 +478,9 @@ describe('telegram bot', () => {
     await task.reload();
     expect(task.description).toMatch(/\[00:00–00:06\] кнопка не нажимается \(кадры [\d, ]+\)/);
     expect(task.description).toMatch(/\[00:0[89]–00:15\] кнопка не нажимается \(кадры [\d, ]+\)/);
-    expect(telegram.fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/audio/transcriptions'))).toHaveLength(2);
+    expect(task.description).toContain('Расшифровка целиком');
+    // The whole track once (the text), then each phrase (the timing).
+    expect(telegram.fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/audio/transcriptions'))).toHaveLength(3);
   });
 
   it('media: a silent audio track is never sent to the speech model; the original is kept with keepOriginal', async () => {

@@ -88,8 +88,9 @@ const docs: NodeDocumentation = {
 
 Для каждого **видео** и **голосового/аудио** во вложениях задачи (\`msg.payload.taskId\`):
 
-1. отделяет звук (моно, 16 кГц), режет его **по паузам** на фразы и каждую отдаёт на
-   **расшифровку** — так у каждой фразы есть время;
+1. отделяет звук (моно, 16 кГц) и отдаёт его на **расшифровку целиком** — это и есть текст; затем
+   режет его **по паузам** на фразы и расшифровывает каждую ещё раз отдельно — только ради времени
+   (на коротких кусках модель теряет слова, поэтому текст берётся из целой расшифровки);
 2. берёт кадры в моменты фраз, при смене экрана и равномерно между ними (не больше 40, меньше — когда видео в задаче несколько), называет их
    по времени (\`<имя>-frame-NN-at-ММmССs.jpg\`) и собирает **раскадровку**
    (\`<имя>-storyboard.jpg\`). В расшифровке у каждой фразы перечислены кадры, которые были на экране;
@@ -265,9 +266,16 @@ export async function analyze(
         transcriptNote = 'расшифровка не настроена';
       } else {
         try {
-          const said = await transcribePhrases(media, base, config);
-          transcript = said.map((phrase) => phrase.text).join(' ');
-          timed = timeline(said, media);
+          // The whole recording first, and that is the text: a speech model given 18-second pieces
+          // drops words — open post №7 lost half of what №6 had heard in the same video. The pieces
+          // only say *when* something was said, next to the frames.
+          transcript = await transcribe(await fs.promises.readFile(media.audio!), `${base}.mp3`, config);
+          if (transcript && media.segments.length > 1) {
+            timed = timeline(await transcribePhrases(media, base, config), media);
+          } else if (transcript && media.segments.length === 1) {
+            // One phrase: the whole text is that phrase, no second request needed.
+            timed = timeline([{ ...media.segments[0], text: transcript }], media);
+          }
           await noteTranscribeError(null);
           transcriptNote = transcript ? '' : 'речь не распознана';
         } catch (error) {
@@ -277,7 +285,7 @@ export async function analyze(
         }
       }
       const transcriptFile = path.join(media.workDir, 'transcript.txt');
-      await fs.promises.writeFile(transcriptFile, timed || `(${transcriptNote})`);
+      await fs.promises.writeFile(transcriptFile, transcript ? [transcript, timed].filter(Boolean).join('\n\nПо времени:\n') : `(${transcriptNote})`);
       await attach(transcriptFile, `${base}-transcript.txt`, 'text/plain');
 
       const duration = media.duration ? `${Math.round(media.duration)} с` : 'длительность неизвестна';
@@ -285,9 +293,15 @@ export async function analyze(
       if (media.frames.length > 0) {
         lines.push(`Кадров: ${media.frames.length}, раскадровка — \`${base}-storyboard.jpg\`, кадры — \`${base}-frame-NN-at-ММmССs.jpg\` (в имени — момент видео).`);
       }
-      lines.push(transcript
-        ? `Расшифровка по времени (в скобках — кадры, которые были на экране, пока это говорили; «здесь» и «вот это» смотри на них):\n\n> ${timed.replace(/\n/g, '\n> ')}`
-        : `Расшифровки нет: ${transcriptNote}.`);
+      if (!transcript) lines.push(`Расшифровки нет: ${transcriptNote}.`);
+      else {
+        lines.push(`Расшифровка целиком:\n\n> ${transcript.replace(/\n/g, '\n> ')}`);
+        if (timed) {
+          lines.push('По времени (в скобках — кадры, которые были на экране, пока это говорили; «здесь» и «вот это» смотри на них). '
+            + 'Куски расшифрованы по отдельности и могут терять слова — что сказано, бери из текста целиком, отсюда — только когда и на каком экране:'
+            + `\n\n> ${timed.replace(/\n/g, '\n> ')}`);
+        }
+      }
       if (!options.keepOriginal) {
         // Frames, storyboard and transcript are what the agent works from; the original is the
         // heavy part and stays available in the chat. Deleted only now, after everything derived
