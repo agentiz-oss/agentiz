@@ -114,6 +114,14 @@ export async function completePipelineWait(
      * degrade to `undefined` instead of failing the continuation.
      */
     facts?: RunFacts | null;
+    /**
+     * The payload the flow carried into the pipeline node (`AgentizWorkflowRunStore.parkedPayload`).
+     * Laid **under** the outcome: every key the run reports keeps its value, and what the earlier
+     * nodes put there — a batch's `sourceTaskIds`, a trigger's fields — survives to the next node.
+     * Before this the outcome replaced the payload whole, and `agentiz.tasks.finish` after a
+     * pipeline failed on every path for want of the task list it closes.
+     */
+    carried?: Record<string, unknown> | null;
   },
 ): Promise<void> {
   const engine = workflowEngine();
@@ -131,6 +139,7 @@ export async function completePipelineWait(
       output: outcome.status === 'succeeded' ? (outcome.verdict ?? 'succeeded') : 'failed',
       msg: {
         payload: {
+          ...(outcome.carried ?? {}),
           runId,
           taskId: outcome.taskId,
           projectId: outcome.projectId,

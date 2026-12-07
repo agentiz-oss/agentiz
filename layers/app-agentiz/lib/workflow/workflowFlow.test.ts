@@ -277,6 +277,9 @@ describe('agentiz workflow nodes', () => {
     const workflowRun = (await AgentWorkflowRun.findAll()).at(0)!;
     expect(workflowRun.status).toBe('succeeded');
     expect((workflowRun.msg as any).payload.error).toBe('воркер умер');
+    // What the trigger put in the payload survives the pipeline: the outcome is laid over it, not
+    // swapped for it (a batch's `sourceTaskIds` used to vanish here, and `tasks.finish` threw).
+    expect((workflowRun.msg as any).payload.title).toBe('Что угодно');
   });
 
   it('a run that carries a verdict routes on "pass"/"fail" instead of "succeeded", never "failed"', async () => {

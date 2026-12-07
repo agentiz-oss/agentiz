@@ -282,7 +282,12 @@
   `collectRunFacts` (`lib/workflow/runPayload.ts`) and spread in `completePipelineWait`; that is
   what `{{payload.branch}}` / `{{payload.branchSlug}}` in an approval's links read. Absent facts
   mean the payload keeps exactly its eight pre-existing keys, so a graph saved earlier renders the
-  same text (`lib/workflow/runFacts.test.ts`). The branch itself lives in **one** column,
+  same text (`lib/workflow/runFacts.test.ts`). All of that is laid **over** the payload the flow
+  carried into the node (`AgentizWorkflowRunStore.parkedPayload`, read in `AgentRun`'s hook),
+  never instead of it: the engine hands an external node's outcome on in place of its input, and
+  until 2026-12-07 a batch's `sourceTaskIds` vanished there, so `agentiz.tasks.finish` threw on
+  every path and the batch stayed «в пачке» forever. A pipeline key always wins a name clash.
+  The branch itself lives in **one** column,
   `AgentRun.branch`, written by whichever final action produced it — the repository one computes it
   from the spec and the task (`applyRepositoryFinalAction`), the workspace one copies the proposal's
   `targetBranch`/`baseBranch` in the same update that flips the run to a terminal status, because

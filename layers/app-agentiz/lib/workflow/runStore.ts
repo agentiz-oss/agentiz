@@ -80,6 +80,18 @@ export class AgentizWorkflowRunStore implements WorkflowRunStore {
     return rows.map(toRecord);
   }
 
+  /**
+   * What the flow parked on `ref` was carrying when it parked — the payload the nodes before the
+   * external one built (`sourceTaskIds` of a batch, a trigger's fields). The engine hands the
+   * external node's own outcome to the next node *instead of* its input, so without this a node
+   * after `agentiz.pipeline` sees only the run's outcome. Empty when nothing is parked there.
+   */
+  static async parkedPayload(ref: ExternalRef): Promise<Record<string, unknown>> {
+    const row = await AgentWorkflowRun.findOne({ where: { externalRef: ref, status: 'waiting_external' } });
+    const payload = (row?.msg as { payload?: unknown } | null | undefined)?.payload;
+    return payload && typeof payload === 'object' && !Array.isArray(payload) ? { ...(payload as Record<string, unknown>) } : {};
+  }
+
   async findByExternalRef(ref: ExternalRef): Promise<WorkflowRunRecord | null> {
     const row = await AgentWorkflowRun.findOne({ where: { externalRef: ref } });
     return row ? toRecord(row) : null;

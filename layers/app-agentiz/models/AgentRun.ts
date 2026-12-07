@@ -325,7 +325,18 @@ export class AgentRun extends Model<InferAttributes<AgentRun>, InferCreationAttr
     } catch (error) {
       console.warn(`[AppAgentiz] could not collect run facts for ${instance.id}:`, error);
     }
+    // What the waiting flow carried in — swallowed like the facts: a lost key is a smaller
+    // problem than a flow that never continues.
+    let carried: Record<string, unknown> = {};
+    try {
+      const { AgentizWorkflowRunStore } = await import('../lib/workflow/runStore');
+      const { pipelineRunRef } = await import('../lib/workflow/engineBridge');
+      carried = await AgentizWorkflowRunStore.parkedPayload(pipelineRunRef(instance.id));
+    } catch (error) {
+      console.warn(`[AppAgentiz] could not read the payload parked on run ${instance.id}:`, error);
+    }
     await completePipelineWait(instance.id, {
+      carried,
       status: instance.status,
       summary: instance.resultSummary,
       error: instance.errorMessage,

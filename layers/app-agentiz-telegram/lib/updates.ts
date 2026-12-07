@@ -28,6 +28,7 @@ export type UpdateOutcome =
   | 'link_rejected'
   | 'appended'
   | 'answered'
+  | 'ignored_mention'
   | 'ignored_unlinked'
   | 'ignored_empty'
   | 'help'
@@ -135,6 +136,28 @@ async function noteDelivery(): Promise<void> {
   await AgentTelegramBot.update({ lastUpdateAt: new Date() }, { where: { id: BOT_ROW_ID } }).catch(() => {});
 }
 
+/**
+ * A message that only tags people («@olya», «@olya @petr ?») — somebody calling a colleague into the
+ * thread, usually as a reply to the bot's question. It says nothing about the task: as an answer it
+ * would start a round of triage on «(без текста)», and as a message it would become a task titled
+ * by a username. Mentions are read from the entities (a `text_mention` has no `@` in the text);
+ * whatever is left must be punctuation and spaces only.
+ */
+export function onlyMentions(message: Record<string, any>): boolean {
+  if (message.photo || message.video || message.video_note || message.animation || message.document
+    || message.audio || message.voice || message.sticker) return false;
+  const text = String(message.text ?? message.caption ?? '');
+  const entities: Array<{ type?: string; offset?: number; length?: number }> = message.entities ?? message.caption_entities ?? [];
+  const mentions = entities.filter((entity) => entity.type === 'mention' || entity.type === 'text_mention');
+  if (!text.trim() || mentions.length === 0) return false;
+  let rest = text;
+  // Right to left, so earlier offsets stay valid. Offsets are UTF-16 units — a JS string's own.
+  for (const entity of [...mentions].sort((a, b) => Number(b.offset) - Number(a.offset))) {
+    rest = rest.slice(0, Number(entity.offset)) + rest.slice(Number(entity.offset) + Number(entity.length));
+  }
+  return !/[\p{L}\p{N}]/u.test(rest);
+}
+
 export async function handleUpdate(update: Record<string, any>): Promise<UpdateOutcome> {
   await noteDelivery();
 
@@ -168,6 +191,9 @@ export async function handleUpdate(update: Record<string, any>): Promise<UpdateO
     }
     return 'ignored_unlinked';
   }
+
+  // Only tags, no words: not an answer and not a task — the bot stays out of it.
+  if (onlyMentions(message)) return 'ignored_mention';
 
   // A reply to something the bot said about a task belongs to that task, not to a new batch.
   const repliedTo = Number(message.reply_to_message?.message_id ?? NaN);

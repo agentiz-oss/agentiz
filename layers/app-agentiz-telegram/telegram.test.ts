@@ -251,6 +251,28 @@ describe('telegram bot', () => {
     expect(telegram.sent.at(-1)!.text).toContain('Принял');
   });
 
+  it('a message that only tags somebody is left alone — no comment, no reply, no batch', async () => {
+    await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'group', linkedBy: null, isActive: true, lastMessageAt: null });
+    const task = await AgentTask.create({ projectId, externalId: 'local:t1m', title: 'Кнопка', status: 'new', priority: 'normal', tags: ['telegram'] } as any);
+    await AgentTelegramThread.create({ chatId: String(group.id), messageId: 778, taskId: task.id, kind: 'question', text: 'какая кнопка?', answeredAt: null });
+    const sentBefore = telegram.sent.length;
+
+    const tag = { text: '@olya', entities: [{ type: 'mention', offset: 0, length: 5 }], reply_to_message: { message_id: 778 } };
+    expect(await handleUpdate(message(tag))).toBe('ignored_mention');
+    // A person without a username is tagged by name, with no "@" in the text.
+    const byName = { text: 'Оля Петрова, ?', entities: [{ type: 'text_mention', offset: 0, length: 11, user: { id: 5 } }], reply_to_message: { message_id: 778 } };
+    expect(await handleUpdate(message(byName))).toBe('ignored_mention');
+    expect(await handleUpdate(message({ text: '@olya @petr', entities: [{ type: 'mention', offset: 0, length: 5 }, { type: 'mention', offset: 6, length: 5 }] }))).toBe('ignored_mention');
+    expect(await AgentTaskComment.count({ where: { taskId: task.id } })).toBe(0);
+    expect(await AgentTelegramBatch.count()).toBe(0);
+    expect(telegram.sent.length).toBe(sentBefore);
+    expect((await AgentTelegramThread.findOne({ where: { messageId: 778 } }))!.answeredAt).toBeNull();
+
+    // A tag with words is an answer as before.
+    const withWords = { text: '@olya синяя, внизу', entities: [{ type: 'mention', offset: 0, length: 5 }], reply_to_message: { message_id: 778 } };
+    expect(await handleUpdate(message(withWords))).toBe('answered');
+  });
+
   it('ask: sends the verdict reason to the chat as a reply and parks the task', async () => {
     const task = await AgentTask.create({ projectId, externalId: 'local:t2', title: 'Видео', status: 'done', priority: 'normal', tags: ['telegram'] } as any);
     await AgentTelegramBatch.create({ chatId: String(group.id), projectId, status: 'closed', openedAt: new Date(), closesAt: new Date(), closedAt: new Date(),
