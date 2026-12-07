@@ -27,6 +27,7 @@ import shlex
 import sys
 import threading
 import time
+import traceback
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,6 +58,14 @@ CONFIG_VERSION = 1
 
 class WorkerError(RuntimeError):
     pass
+
+
+class HttpStatusError(WorkerError):
+    """A request the server answered with a non-2xx status; `code` says which."""
+
+    def __init__(self, message: str, code: int):
+        super().__init__(message)
+        self.code = code
 
 
 def usage_interval(profile_value: Any) -> int:
@@ -305,7 +314,8 @@ class Client:
             # systemd. Other authentication/protocol failures still fail loudly below.
             if error.code in (502, 503, 504) and path == "/claims":
                 return error.code, None
-            raise WorkerError(f"{method} {path}: HTTP {error.code}: {error.read().decode(errors='replace')}") from error
+            raise HttpStatusError(f"{method} {path}: HTTP {error.code}: {error.read().decode(errors='replace')[:500]}",
+                                  error.code) from error
 
     def register(self) -> Any:
         return self.request("POST", "/register", {"schemaVersion": SCHEMA_VERSION, "instanceId": self.settings.instance_id,
@@ -1044,7 +1054,7 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
                 record_tree(workdir, workspace_marker, changes["treeSha"], int(proposal.get("revision") or 0))
             except Exception as diff_error:
                 failure_result["errorMessage"] += f"; diff collection also failed: {redact(str(diff_error))}"
-        client.post(f"/jobs/{job['jobId']}/result", job, failure_result)
+        post_failure_result(client, job, failure_result)
     finally:
         # Idempotent: the terminal paths above already flushed, this covers the ones that raised
         # before reaching one.
@@ -1107,12 +1117,50 @@ def main() -> None:
     job_loop(settings, client)
 
 
+# Result fields that carry the diff; dropped when the server refuses the full failure report.
+DIFF_RESULT_FIELDS = ("fileOps", "patch", "patchBase64", "diffStats", "patchTruncated", "patchSizeBytes",
+                      "patchSha256", "treeSha")
+
+
+def post_failure_result(client: Client, job: dict[str, Any], failure_result: dict[str, Any]) -> None:
+    """Report a failed job, falling back to a report without the diff when the server refuses it.
+
+    The failure report carries the same diff as the result it replaces, so a result the server
+    refused for its size (413) or shape (400/422) is refused again here. Without a fallback the
+    exception escaped the job, the slot died, the lease ran out and the server handed the job
+    out again — re-running the agent until "lease expired too many times", with the work left in a
+    stash. The slim report closes the run with the reason instead; the work stays in the directory.
+    """
+    path = f"/jobs/{job['jobId']}/result"
+    try:
+        client.post(path, job, failure_result)
+        return
+    except HttpStatusError as error:
+        # 409/410: the lease or the job is already gone — nothing to report to.
+        if error.code in (409, 410) or not any(key in failure_result for key in DIFF_RESULT_FIELDS):
+            raise
+        refused = error
+    slim = {key: value for key, value in failure_result.items() if key not in DIFF_RESULT_FIELDS}
+    slim["resultId"] = str(uuid.uuid4())
+    slim["errorMessage"] = (f"{failure_result.get('errorMessage') or ''}; сервер не принял отчёт с diff "
+                            f"(HTTP {refused.code}) — изменения остались в папке воркера").lstrip("; ")
+    client.post(path, job, slim)
+
+
 def job_loop(settings: Settings, client: Client | None = None) -> None:
     """Claim and run jobs one after another. With slots, each slot process runs one of these."""
     client = client or Client(settings)
     while True:
         job = client.claim()
-        if job: execute_job(client, job, settings)
+        if job:
+            try:
+                execute_job(client, job, settings)
+            except Exception:
+                # One job that could not be reported must not take the slot down with it: the
+                # lease expiry hands the job back, and the loop keeps serving the queue.
+                if settings.once:
+                    raise
+                traceback.print_exc()
         if settings.once: return
         time.sleep(2)
 
