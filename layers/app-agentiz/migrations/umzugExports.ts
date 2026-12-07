@@ -131,6 +131,7 @@ import {
   down as downActivityInstallationScope,
 } from './umzug/1788001900000_activity_installation_scope';
 import { up as upConfigRevisions, down as downConfigRevisions } from './umzug/1788002000000_config_revisions';
+import { up as upWorkflowVariables, down as downWorkflowVariables } from './umzug/1788002100000_workflow_variables';
 
 export const umzugExports: Migration[] = [
   {
@@ -385,5 +386,11 @@ export const umzugExports: Migration[] = [
     timestamp: 1788002000000,
     up: upConfigRevisions,
     down: downConfigRevisions,
+  },
+  {
+    name: 'workflow_variables',
+    timestamp: 1788002100000,
+    up: upWorkflowVariables,
+    down: downWorkflowVariables,
   },
 ];

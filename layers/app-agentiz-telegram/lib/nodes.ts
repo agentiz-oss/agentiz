@@ -8,7 +8,8 @@ import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { batchFileDiskPath, batchText, batchTitle, claimWindow, DEFAULT_WINDOW_MINUTES, releaseWindow, telegramFilesRoot } from './batches';
 import { api } from './bot';
-import { AGENTIZ_TELEGRAM_BATCH, type AgentizTelegramBatchPayload } from './events';
+import { AGENTIZ_TELEGRAM_BATCH, AGENTIZ_TELEGRAM_QUESTION, type AgentizTelegramBatchPayload, type AgentizTelegramQuestionPayload } from './events';
+import { telegramSendNode } from './sendNode';
 import { telegramAskNode } from './askNode';
 import { taskMediaNode } from './mediaNode';
 
@@ -286,4 +287,69 @@ export const telegramTaskNode: NodeTypeDefinition = {
   },
 };
 
-export const telegramWorkflowNodes: NodeTypeDefinition[] = [telegramTriggerNode, telegramTaskNode, telegramAskNode, taskMediaNode];
+const questionDocs: NodeDocumentation = {
+  title: 'Триггер: вопрос боту в Telegram',
+  keywords: ['telegram', 'вопрос', 'бот', 'упоминание', 'ассистент'],
+  locale: 'ru',
+  body: `
+## Когда срабатывает
+
+Когда в привязанном чате **упомянули бота** (\`@<бот> какие задачи ещё висят?\`) или ответили
+(reply) на его ответ. Такое сообщение — вопрос к боту: в пачку правок оно не попадает и задачей
+само не становится. Одно упоминание без текста бот пропускает.
+
+## Что в \`payload\`
+
+\`projectId\`, \`chatId\`, \`messageId\`, \`text\` (вопрос без упоминания), \`title\` (первая
+строка), \`from\`, \`date\`. Для ответа на ответ бота ещё \`previousAnswer\` (что бот сказал) и
+\`previousTaskId\`.
+
+## Как ответить
+
+Обычно: «Создать задачу» с текстом вопроса → «Пайплайн», агент которого читает проект через
+Agent API → «Написать в Telegram» с \`{{payload.summary}}\`, «Ответом на сообщение» и веткой
+\`answer\` — тогда ответ на ответ бота снова придёт сюда.
+`,
+};
+
+export const telegramQuestionTriggerNode: NodeTypeDefinition = {
+  type: 'agentiz.telegram.question',
+  name: 'Вопрос боту в Telegram',
+  description: 'Срабатывает, когда бота упомянули в чате проекта или ответили на его ответ',
+  docs: questionDocs,
+  category: 'Agentiz',
+  kind: 'trigger',
+  ports: { inputs: 0, outputs: ['out'] },
+  configSchema: {
+    type: 'object',
+    properties: {
+      projectId: { type: 'string', title: 'Проект (id)', description: 'Пусто = любой проект (не рекомендуется)' },
+      chatIds: { type: 'string', title: 'Чаты', description: 'id через запятую; пусто = все чаты проекта' },
+    },
+  },
+  trigger: {
+    bind(ctx: TriggerBindingContext): void {
+      const projectId = String(ctx.config.projectId ?? '').trim();
+      const chatIds = new Set(stringList(ctx.config.chatIds));
+      boundTriggers.get(ctx.listenerKey)?.();
+      const off = ctx.eventBus.on(AGENTIZ_TELEGRAM_QUESTION, (raw) => {
+        const payload = raw as AgentizTelegramQuestionPayload | undefined;
+        if (!payload || typeof payload.chatId !== 'string') return;
+        if (projectId && payload.projectId !== projectId) return;
+        if (chatIds.size > 0 && !chatIds.has(payload.chatId)) return;
+        void trackDetachedWork(ctx.fire({ payload })).catch((error) => {
+          console.error(`[app-agentiz-telegram] workflow trigger ${ctx.listenerKey} failed to start:`, error);
+        });
+      });
+      boundTriggers.set(ctx.listenerKey, off);
+    },
+    unbind(ctx: TriggerBindingContext): void {
+      boundTriggers.get(ctx.listenerKey)?.();
+      boundTriggers.delete(ctx.listenerKey);
+    },
+  },
+};
+
+export const telegramWorkflowNodes: NodeTypeDefinition[] = [
+  telegramTriggerNode, telegramTaskNode, telegramAskNode, taskMediaNode, telegramSendNode, telegramQuestionTriggerNode,
+];

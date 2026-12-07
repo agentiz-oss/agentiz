@@ -23,7 +23,8 @@ import { analyze, originalReference } from './lib/mediaNode';
 import { execFileSync } from 'child_process';
 import { claimWindow, closeDueBatches, extractMessage, releaseWindow } from './lib/batches';
 import { BOT_ROW_ID, secretMatches } from './lib/bot';
-import { AGENTIZ_TELEGRAM_BATCH } from './lib/events';
+import { AGENTIZ_TELEGRAM_BATCH, AGENTIZ_TELEGRAM_QUESTION } from './lib/events';
+import { telegramSendNode } from './lib/sendNode';
 import { assignNumber, telegramTaskNode } from './lib/nodes';
 import { createLinkCode, handleUpdate, parseLinkCommand } from './lib/updates';
 import { umzugExports } from './migrations/umzugExports';
@@ -282,6 +283,46 @@ describe('telegram bot', () => {
     expect((await AgentTask.findByPk(task.id))!.workflowStatus).toBe('ждём уточнения');
     const thread = await AgentTelegramThread.findOne({ where: { taskId: task.id } });
     expect(thread!.kind).toBe('question');
+    // Addressed to whoever brought the task (no username here: plain name, no id to mention by).
+    expect(telegram.sent.at(-1)!.text.startsWith('Иван, ❓ уточнение')).toBe(true);
+  });
+
+  it('a message mentioning the bot is a question to it — raised as an event, never batched', async () => {
+    await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'group', linkedBy: null, isActive: true, lastMessageAt: null });
+    await AgentTelegramBot.create({ id: BOT_ROW_ID, token: null, webhookSecret: 's', username: 'agentiz_ai_bot', botUserId: '1', webhookUrl: null, webhookSetAt: null, lastUpdateAt: null, lastError: null });
+    const ask = { text: '@agentiz_ai_bot какие задачи ещё висят?', entities: [{ type: 'mention', offset: 0, length: 15 }] };
+    expect(await handleUpdate(message(ask))).toBe('question');
+    expect(emitted.at(-1)!.key).toBe(AGENTIZ_TELEGRAM_QUESTION);
+    expect(emitted.at(-1)!.payload).toMatchObject({ projectId, text: 'какие задачи ещё висят?', fromUserId: 7 });
+    expect(await AgentTelegramBatch.count()).toBe(0);
+
+    // Somebody else's mention is ordinary chat text; a lone bot mention is nothing.
+    expect(await handleUpdate(message({ text: '@agentiz_ai_bot_fan глянь', entities: [{ type: 'mention', offset: 0, length: 19 }] }))).toBe('appended');
+    expect(await handleUpdate(message({ text: '@agentiz_ai_bot', entities: [{ type: 'mention', offset: 0, length: 15 }] }))).toBe('ignored_mention');
+
+    // A reply to the bot's answer is the next question of the conversation.
+    const task = await AgentTask.create({ projectId, externalId: 'local:q1', title: 'Вопрос', status: 'done', priority: 'normal', tags: ['question'] } as any);
+    await AgentTelegramThread.create({ chatId: String(group.id), messageId: 901, taskId: task.id, kind: 'answer', text: 'Висят №1 и №2', answeredAt: null });
+    expect(await handleUpdate(message({ text: 'а что с №2?', reply_to_message: { message_id: 901 } }))).toBe('question');
+    expect(emitted.at(-1)!.payload).toMatchObject({ text: 'а что с №2?', previousAnswer: 'Висят №1 и №2', previousTaskId: task.id });
+  });
+
+  it('send: answers the question message in its chat and records the thread', async () => {
+    const result = await telegramSendNode.executor!.execute(context(
+      { text: 'Ответ: {{payload.summary}}', reply: true, thread: 'answer' },
+      { chatId: '-42', messageId: 77, taskId: 'task-q', summary: 'висят две задачи' },
+    )) as any;
+    const sent = telegram.sent.at(-1) as any;
+    expect([sent.chat_id, sent.text, sent.reply_parameters.message_id]).toEqual(['-42', 'Ответ: висят две задачи', 77]);
+    expect(result.msg.payload.sentMessageIds).toHaveLength(1);
+    expect((await AgentTelegramThread.findOne({ where: { taskId: 'task-q' } }))!.kind).toBe('answer');
+
+    // No chat in the payload: every active chat of the project.
+    await AgentTelegramChat.create({ chatId: '-500', projectId, title: 'a', chatType: 'group', linkedBy: null, isActive: true, lastMessageAt: null });
+    await AgentTelegramChat.create({ chatId: '-501', projectId, title: 'b', chatType: 'group', linkedBy: null, isActive: false, lastMessageAt: null });
+    const before = telegram.sent.length;
+    await telegramSendNode.executor!.execute(context({ text: 'Вышла версия' }, { projectId }));
+    expect(telegram.sent.slice(before).map((item: any) => item.chat_id)).toEqual(['-500']);
   });
 
   it('media: cuts frames and a storyboard out of a real video, transcribes its sound, and is idempotent', async () => {

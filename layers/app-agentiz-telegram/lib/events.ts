@@ -32,4 +32,37 @@ export class EventAgentizTelegramBatch {
   arguments = [Object];
 }
 
-export const telegramWorkflowEvents = [EventAgentizTelegramBatch];
+/**
+ * A message in a linked chat addressed to the bot itself (it mentions @<bot>), or a reply to one of
+ * the bot's answers. Not a request for work: it never enters a batch, and what answers it is the
+ * graph's decision (usually a pipeline whose agent reads the project through the Agent API).
+ */
+export const AGENTIZ_TELEGRAM_QUESTION = 'agentiz.telegram.question';
+
+export interface AgentizTelegramQuestionPayload {
+  projectId: string;
+  chatId: string;
+  chatTitle: string | null;
+  messageId: number;
+  /** The question with the bot's mention cut out. */
+  text: string;
+  /** First line, ≤ 120 chars — a ready task title. */
+  title: string;
+  from: string;
+  fromUserId?: number;
+  fromUsername?: string;
+  date: string;
+  /** For a reply to the bot's answer: the bot's message being replied to, as text. */
+  previousAnswer?: string;
+  /** …and the task that answer was produced for. */
+  previousTaskId?: string;
+}
+
+export class EventAgentizTelegramQuestion {
+  key = AGENTIZ_TELEGRAM_QUESTION;
+  name = 'Agentiz: вопрос боту в Telegram';
+  description = 'В привязанном чате упомянули бота (или ответили на его ответ) — это вопрос к нему, а не правка';
+  arguments = [Object];
+}
+
+export const telegramWorkflowEvents = [EventAgentizTelegramBatch, EventAgentizTelegramQuestion];

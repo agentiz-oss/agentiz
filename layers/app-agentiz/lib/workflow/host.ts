@@ -55,4 +55,11 @@ export class AgentizWorkflowHost implements WorkflowHost {
   now(): Date {
     return new Date();
   }
+
+  /** `{{vars.<key>}}` in a node's config, from its flow's project (lib/workflow/variables.ts). */
+  async resolveConfig(spec: { id: string; providerId?: string }, _nodeId: string, config: Record<string, unknown>): Promise<Record<string, unknown>> {
+    // Dynamic: variables.ts reaches the engine bridge, which this file must not pull in eagerly.
+    const { resolveNodeConfig } = await import('./variables');
+    return resolveNodeConfig(spec, config);
+  }
 }

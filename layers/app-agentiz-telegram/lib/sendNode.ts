@@ -1,0 +1,105 @@
+import type { NodeContext, NodeDocumentation, NodeResult, NodeTypeDefinition } from '@nodeknit/app-workflow';
+import { AgentTelegramChat } from '../models/AgentTelegramChat';
+import { AgentTelegramThread } from '../models/AgentTelegramThread';
+import { api } from './bot';
+import { fitMessage, renderTemplate } from './mention';
+
+/**
+ * «Написать в Telegram»: one text from the graph into the project's chat — a release notice, the
+ * bot's answer to a question. Where it goes is decided by the payload, not by a chat id typed into
+ * the graph: `payload.chatId` (the chat a question or a batch came from) wins, otherwise every
+ * active chat linked to the project. With `reply` it answers `payload.messageId`.
+ *
+ * `thread` records the sent message in `agentiz_telegram_threads` against `payload.taskId`, which
+ * is what makes a Telegram reply to it mean something: `note` — the reply becomes a comment in that
+ * task, `answer` — the reply is a follow-up question to the bot.
+ */
+
+const docs: NodeDocumentation = {
+  title: 'Написать в Telegram',
+  keywords: ['telegram', 'сообщение', 'чат', 'уведомление', 'ответ'],
+  locale: 'ru',
+  body: `
+## Что делает
+
+Отправляет \`Текст\` в Telegram-чат проекта. Текст — шаблон: \`{{payload.summary}}\`,
+\`{{payload.url}}\`, \`{{vars.<имя>}}\` подставляются перед отправкой.
+
+## Куда
+
+- если в \`payload\` есть \`chatId\` (событие пришло из чата: вопрос боту, пачка) — в этот чат;
+- иначе во все активные чаты проекта (\`payload.projectId\` или \`Проект\`).
+
+С галочкой «Ответом на сообщение» бот отвечает на \`payload.messageId\` — так ответ на вопрос стоит
+под самим вопросом.
+
+## Ветка разговора
+
+«Ветка» записывает отправленное сообщение за задачей \`payload.taskId\`:
+
+- \`note\` — ответ (reply) человека на это сообщение станет комментарием в задаче;
+- \`answer\` — ответ на это сообщение станет новым вопросом боту, с этим разговором в контексте;
+- пусто — ответы на это сообщение ничего не значат.
+
+## Выход
+
+Один — **out**; \`payload.sentMessageIds\` — id отправленных сообщений. Чат, который отказал,
+пишется в журнал и не роняет процесс.
+`,
+};
+
+export const telegramSendNode: NodeTypeDefinition = {
+  type: 'agentiz.telegram.send',
+  name: 'Написать в Telegram',
+  description: 'Отправляет текст-шаблон в чат проекта или ответом на сообщение',
+  docs,
+  category: 'Agentiz',
+  kind: 'server',
+  ports: { inputs: 1, outputs: ['out'] },
+  configSchema: {
+    type: 'object',
+    required: ['text'],
+    properties: {
+      text: { type: 'string', title: 'Текст', description: 'Шаблон: {{payload.…}}, {{vars.…}}' },
+      projectId: { type: 'string', title: 'Проект (id)', description: 'Если в payload нет ни chatId, ни projectId' },
+      reply: { type: 'boolean', title: 'Ответом на сообщение', description: 'Ответить на payload.messageId', default: false },
+      thread: { type: 'string', title: 'Ветка', enum: ['', 'note', 'answer'], description: 'Что значит ответ на это сообщение (нужен payload.taskId)' },
+    },
+  },
+  executor: {
+    async execute(ctx: NodeContext): Promise<NodeResult> {
+      const payload = (ctx.msg.payload as Record<string, unknown> | undefined) ?? {};
+      const text = fitMessage(renderTemplate(ctx.config.text, ctx.msg).trim());
+      if (!text) throw new Error('agentiz.telegram.send: пустой текст');
+      const client = await api();
+      if (!client) throw new Error('agentiz.telegram.send: токен бота не задан');
+
+      let chatIds: string[];
+      if (payload.chatId) {
+        chatIds = [String(payload.chatId)];
+      } else {
+        const projectId = String(payload.projectId ?? ctx.config.projectId ?? '').trim();
+        if (!projectId) throw new Error('agentiz.telegram.send: нет ни payload.chatId, ни projectId');
+        chatIds = (await AgentTelegramChat.findAll({ where: { projectId, isActive: true } })).map((chat) => chat.chatId);
+        if (chatIds.length === 0) ctx.logger.warn(`[agentiz.telegram.send] у проекта ${projectId} нет привязанных чатов`);
+      }
+      const replyTo = ctx.config.reply === true && Number.isFinite(Number(payload.messageId)) ? Number(payload.messageId) : undefined;
+      const thread = String(ctx.config.thread ?? '').trim();
+      const taskId = typeof payload.taskId === 'string' ? payload.taskId : '';
+
+      const sentMessageIds: number[] = [];
+      for (const chatId of chatIds) {
+        try {
+          const sent = await client.sendMessage(chatId, text, replyTo);
+          sentMessageIds.push(sent.message_id);
+          if (thread && taskId) {
+            await AgentTelegramThread.create({ chatId, messageId: sent.message_id, taskId, kind: thread, text: text.slice(0, 2000), answeredAt: null });
+          }
+        } catch (error) {
+          ctx.logger.warn(`[agentiz.telegram.send] чат ${chatId}: ${(error as Error).message}`);
+        }
+      }
+      return { msg: { ...ctx.msg, payload: { ...payload, sentMessageIds } } };
+    },
+  },
+};

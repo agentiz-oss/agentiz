@@ -3,6 +3,7 @@ import { AgentTask } from '../../app-agentiz/models/AgentTask';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { api } from './bot';
+import { mentionOf } from './mention';
 
 /**
  * «Спросить в Telegram»: the clarifying question goes back to the chat the task came from, as a
@@ -76,12 +77,14 @@ export const telegramAskNode: NodeTypeDefinition = {
         ? template.replace(/\{\{\s*payload\.([\w.]+)\s*\}\}/g, (_m, key: string) => String(payload[key] ?? ''))
         : String(payload.verdictReason ?? '');
       const question = rendered.trim() || 'Что именно имелось в виду? Опишите, пожалуйста, подробнее, что должно получиться.';
-      const text = `❓ Уточнение по задаче «${task.title}»\n\n${question}\n\nОтветьте на это сообщение (reply) — ответ попадёт в задачу.`;
+      // Addressed to whoever brought the task: in a busy chat a question to nobody is read by nobody.
+      const { prefix, entities } = mentionOf(batch.messages?.[0]);
+      const text = `${prefix}❓ уточнение по задаче «${task.title}»\n\n${question}\n\nОтветьте на это сообщение (reply) — ответ попадёт в задачу.`;
 
       const client = await api();
       if (!client) throw new Error('agentiz.telegram.ask: токен бота не задан');
       const firstMessageId = batch.messages?.[0]?.messageId;
-      const sent = await client.sendMessage(batch.chatId, text, firstMessageId);
+      const sent = await client.sendMessage(batch.chatId, text, firstMessageId, entities);
       await AgentTelegramThread.create({
         chatId: batch.chatId, messageId: sent.message_id, taskId, kind: 'question', text: question, answeredAt: null,
       });

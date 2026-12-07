@@ -10,7 +10,7 @@ import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { api } from './bot';
-import type { TelegramMessageEntity } from './telegramApi';
+import { mentionOf } from './mention';
 import { cleanup, extractMedia, mediaKindOf, SILENCE_DB } from './media';
 import { noteTranscribeError, transcribe, transcribeConfig } from './transcribe';
 
@@ -135,21 +135,11 @@ export async function askAboutSilence(taskId: string, fileNames: string[], logge
   const messageId = files.find(Boolean)?.messageId ?? batch.messages?.[0]?.messageId;
   const message = batch.messages?.find((item) => item.messageId === messageId);
 
-  // A mention goes first so its offset is 0 whatever the rest of the text says.
-  let mention = '';
-  const entities: TelegramMessageEntity[] = [];
-  if (message?.fromUsername) {
-    mention = `@${message.fromUsername}`;
-  } else if (message?.fromUserId) {
-    mention = message.from.replace(/ \(переслано от .*\)$/, '') || 'автор';
-    entities.push({ type: 'text_mention', offset: 0, length: mention.length, user: { id: message.fromUserId } });
-  } else if (message?.from) {
-    mention = message.from.replace(/ \(переслано от .*\)$/, '');
-  }
+  const { prefix, entities } = mentionOf(message);
   const what = fileNames.length > 1 ? 'в этих видео нет звука' : 'в видео нет звука';
   const title = task ? ` к задаче «${task.title}»` : '';
   const question = 'Расскажите, пожалуйста, подробнее: что происходит на видео и что должно получиться?';
-  const opening = mention ? `${mention}, ${what}` : what[0].toUpperCase() + what.slice(1);
+  const opening = prefix ? `${prefix}${what}` : what[0].toUpperCase() + what.slice(1);
   const text = `${opening}${title} — по кадрам не понять, что именно не так.\n\n${question}\n\n`
     + 'Ответьте на это сообщение (reply) — ответ попадёт в задачу.';
   const sent = await client.sendMessage(batch.chatId, text, messageId, entities);

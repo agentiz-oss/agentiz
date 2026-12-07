@@ -770,6 +770,17 @@
   JSON textarea if any schema property is an array (hence comma-separated strings), and a trigger
   binder must be idempotent per `listenerKey` — the engine can rebind twice concurrently on
   startup, which would otherwise run the flow twice for one task.
+- A number a person may want to turn without editing a graph («публикуй через 10 минут», «пачка от
+  10 задач») is a **workflow variable**, read in a node config as `{{vars.<key>}}` (long form:
+  [`docs/guides/workflow-variables.md`](docs/guides/workflow-variables.md)). The engine resolves it
+  right before a node runs and when a trigger binds (`WorkflowHost.resolveConfig`, Agentiz side in
+  `lib/workflow/variables.ts`), so the graph keeps the reference and never the value — resolving it
+  in the spec provider instead would let the canvas save a value over the reference. A config with
+  no `vars.` is returned untouched, which is the legacy-graph guarantee. Every write must call
+  `engine.configChanged()`, because a trigger's config is read only at bind time. An agent writes
+  through the Agent API within `agentWritable` + type + `min`/`max`, and an `action` variable is the
+  only way it may start a branch by name — which branch is the administrator's choice, never the
+  agent's.
 - A Telegram chat reaches Agentiz through `layers/app-agentiz-telegram` (long form:
   [`docs/guides/telegram-bot.md`](docs/guides/telegram-bot.md)): **one bot per installation**,
   chats linked to projects by a one-time code, messages gathered into a window counted from the

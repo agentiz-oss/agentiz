@@ -43,6 +43,7 @@ import { AgentWorkflowSpec } from './models/AgentWorkflowSpec';
 import { AgentWorkflowRun } from './models/AgentWorkflowRun';
 import { AgentApprovalRequest } from './models/AgentApprovalRequest';
 import { AgentConfigRevision } from './models/AgentConfigRevision';
+import { AgentWorkflowVariable } from './models/AgentWorkflowVariable';
 import { AgentCapacityService } from './services/AgentCapacityService';
 import { AgentJobReaperService } from './services/AgentJobReaperService';
 import { AgentWorkerQueueService } from './services/AgentWorkerQueueService';
@@ -158,6 +159,7 @@ export class AppAgentiz extends AbstractApp {
         AgentApprovalRequest,
         // History of a director's configuration changes; read through the Agent API only.
         AgentConfigRevision,
+        AgentWorkflowVariable,
     ];
 
     @Collection

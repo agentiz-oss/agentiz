@@ -9,7 +9,9 @@ import { AgentTelegramBot } from '../models/AgentTelegramBot';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
 import { AgentTelegramLinkCode } from '../models/AgentTelegramLinkCode';
 import { appendMessage, authorOf, extractMessage } from './batches';
-import { api, BOT_ROW_ID } from './bot';
+import { api, BOT_ROW_ID, botRow } from './bot';
+import { emitAgentizEvent } from '../../app-agentiz/lib/workflow/events';
+import { AGENTIZ_TELEGRAM_QUESTION, type AgentizTelegramQuestionPayload } from './events';
 
 /**
  * What one delivery from Telegram does. Three things can happen and nothing else:
@@ -29,6 +31,7 @@ export type UpdateOutcome =
   | 'appended'
   | 'answered'
   | 'ignored_mention'
+  | 'question'
   | 'ignored_unlinked'
   | 'ignored_empty'
   | 'help'
@@ -158,6 +161,48 @@ export function onlyMentions(message: Record<string, any>): boolean {
   return !/[\p{L}\p{N}]/u.test(rest);
 }
 
+/**
+ * The message with the bot's own mention cut out, or `null` when it does not mention the bot.
+ * Matched by entity, not by substring: `@agentiz_ai_bot_fan` is somebody else, and a `text_mention`
+ * of the bot carries its id rather than a name.
+ */
+export function questionToBot(message: Record<string, any>, bot: { username: string | null; botUserId: string | null }): string | null {
+  const text = String(message.text ?? message.caption ?? '');
+  const entities: Array<{ type?: string; offset?: number; length?: number; user?: { id?: number } }> = message.entities ?? message.caption_entities ?? [];
+  const own = entities.filter((entity) => {
+    if (entity.type === 'mention' && bot.username) {
+      return text.slice(Number(entity.offset), Number(entity.offset) + Number(entity.length)).toLowerCase() === `@${bot.username.toLowerCase()}`;
+    }
+    return entity.type === 'text_mention' && bot.botUserId !== null && String(entity.user?.id) === String(bot.botUserId);
+  });
+  if (own.length === 0) return null;
+  let rest = text;
+  for (const entity of [...own].sort((a, b) => Number(b.offset) - Number(a.offset))) {
+    rest = rest.slice(0, Number(entity.offset)) + rest.slice(Number(entity.offset) + Number(entity.length));
+  }
+  return rest.replace(/^[\s,:—-]+/, '').trim();
+}
+
+function raiseQuestion(chat: AgentTelegramChat, message: Record<string, any>, text: string, previous?: AgentTelegramThread): UpdateOutcome {
+  const extracted = extractMessage(message);
+  const firstLine = text.split('\n').map((line) => line.trim()).find(Boolean) ?? '';
+  const payload: AgentizTelegramQuestionPayload = {
+    projectId: chat.projectId,
+    chatId: chat.chatId,
+    chatTitle: chat.title ?? null,
+    messageId: Number(message.message_id),
+    text,
+    title: firstLine.length > 120 ? `${firstLine.slice(0, 119)}…` : firstLine,
+    from: authorOf(message),
+    ...(extracted?.fromUserId ? { fromUserId: extracted.fromUserId } : {}),
+    ...(extracted?.fromUsername ? { fromUsername: extracted.fromUsername } : {}),
+    date: new Date(Number(message.date ?? Date.now() / 1000) * 1000).toISOString(),
+    ...(previous ? { previousAnswer: previous.text ?? '', previousTaskId: previous.taskId } : {}),
+  };
+  emitAgentizEvent(AGENTIZ_TELEGRAM_QUESTION, payload);
+  return 'question';
+}
+
 export async function handleUpdate(update: Record<string, any>): Promise<UpdateOutcome> {
   await noteDelivery();
 
@@ -199,7 +244,18 @@ export async function handleUpdate(update: Record<string, any>): Promise<UpdateO
   const repliedTo = Number(message.reply_to_message?.message_id ?? NaN);
   if (Number.isFinite(repliedTo)) {
     const thread = await AgentTelegramThread.findOne({ where: { chatId, messageId: repliedTo } });
+    // A reply to the bot's own answer is the next question of that conversation, not task input.
+    if (thread?.kind === 'answer') {
+      return raiseQuestion(chat, message, questionToBot(message, await botRow()) ?? text, thread);
+    }
     if (thread) return answer(thread, message);
+  }
+
+  const asked = questionToBot(message, await botRow());
+  if (asked !== null) {
+    // Only the mention and nothing else is a greeting, not a question — and not a task either.
+    if (!asked) return 'ignored_mention';
+    return raiseQuestion(chat, message, asked);
   }
 
   // Commands addressed to bots are not content.

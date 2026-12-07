@@ -129,6 +129,20 @@ function actorFor(run: AgentRun): { id: number | null; name: string } {
   return { id: null, name: `agent:${roles.join('+') || 'run'}` };
 }
 
+async function noteVariable(run: AgentRun, body: string): Promise<void> {
+  await AgentTaskComment.create({
+    taskId: run.taskId,
+    authorKind: 'system',
+    authorName: actorFor(run).name,
+    authorId: null,
+    runId: null,
+    body,
+    externalId: null,
+    externalUrl: null,
+    meta: { kind: 'workflow.variable', silent: true, viaRunId: run.id },
+  } as any).catch(() => {});
+}
+
 const wrap = (handler: (req: ScopedRequest, res: Response) => Promise<unknown>) =>
   (req: ScopedRequest, res: Response) => handler(req, res).catch((error) => sendError(res, error));
 
@@ -311,6 +325,49 @@ export function createAgentApiRouter(): Router {
     }));
     const totalCostUsd = items.reduce((sum, item) => sum + (item.estimatedCostUsd ?? 0), 0);
     res.json({ total: items.length, totalCostUsd, items });
+  }));
+
+  /**
+   * Workflow variables of the project (lib/workflow/variables.ts): the knobs its flows read as
+   * `{{vars.<key>}}`, plus `action` ones — triggers this run may fire by name. Reading is free;
+   * a write or a run is refused where the administrator left `agentWritable` off, checked against
+   * the variable's type and bounds, and noted in the run's own task so a person sees who turned
+   * what. Silent note: it must not wake a comment trigger.
+   */
+  router.get('/variables', wrap(async (req, res) => {
+    const { projectId } = scope(req);
+    const { listVariables } = await import('../workflow/variables');
+    res.json({ items: await listVariables(projectId) });
+  }));
+
+  router.put('/variables/:key', wrap(async (req, res) => {
+    const { run, projectId } = scope(req);
+    const key = String(req.params.key);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (!('value' in body)) throw new AgentApiError(400, 'value is required');
+    const { setVariable } = await import('../workflow/variables');
+    let result;
+    try {
+      result = await setVariable(projectId, key, body.value, `agent:${run.id}`, { byAgent: true });
+    } catch (error) {
+      throw new AgentApiError(400, (error as Error).message);
+    }
+    await noteVariable(run, `Переменная процессов «${key}»: ${JSON.stringify(result.previous)} → ${JSON.stringify(result.variable.value)}`);
+    res.json(result);
+  }));
+
+  router.post('/variables/:key/run', wrap(async (req, res) => {
+    const { run, projectId } = scope(req);
+    const key = String(req.params.key);
+    const { runAction } = await import('../workflow/variables');
+    let result;
+    try {
+      result = await runAction(projectId, key, { byAgent: true, payload: { requestedByRunId: run.id } });
+    } catch (error) {
+      throw new AgentApiError(400, (error as Error).message);
+    }
+    await noteVariable(run, `Запущено действие «${key}» (процесс ${result.specId}, запуск ${result.workflowRunId})`);
+    res.status(202).json(result);
   }));
 
   mountDirectorRoutes(router);

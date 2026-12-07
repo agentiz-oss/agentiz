@@ -308,7 +308,59 @@ const cancelWorkflowRunTool: IMcpTool = {
   },
 };
 
+const manageWorkflowVariablesTool: IMcpTool = {
+  name: 'agentiz.manageWorkflowVariables', group: 'agentiz-actions',
+  shortDescription: 'Lists, defines, sets, deletes or runs the workflow variables of a project.',
+  description: 'Workflow variables are knobs a graph reads as `{{vars.<key>}}` in a node config (a whole-string reference keeps the type: number/boolean). `list` shows them; `define` creates or redefines one ({key, type: number|text|boolean|action, value, label, description, min, max, agentWritable}); `set` writes a value within its bounds; `delete` removes it; `run` fires an `action` variable (value {specId, nodeId} — a trigger of a workflow of the same project). A write takes effect on the next node execution and rebinds triggers (cron intervals). A run\'s agent changes them through the Agent API only where agentWritable is true.',
+  mode: 'protected',
+  inputSchema: {
+    type: 'object',
+    required: ['operation', 'projectId'],
+    properties: {
+      operation: { type: 'string', enum: ['list', 'define', 'set', 'delete', 'run'] },
+      projectId: { type: 'string' },
+      key: { type: 'string' },
+      type: { type: 'string', enum: ['number', 'text', 'boolean', 'action'] },
+      value: { description: 'define/set: the value; for an action {specId, nodeId}' },
+      label: { type: 'string' },
+      description: { type: 'string' },
+      min: { type: 'number' },
+      max: { type: 'number' },
+      agentWritable: { type: 'boolean' },
+      payload: { type: 'object', description: 'run: extra payload for the started msg' },
+    },
+  },
+  async handler(params) {
+    const payload = objectParams(params);
+    const operation = requireString(payload, 'operation');
+    const projectId = requireString(payload, 'projectId');
+    const vars = await import('../lib/workflow/variables');
+    if (operation === 'list') return { items: await vars.listVariables(projectId) };
+    const key = requireString(payload, 'key');
+    if (operation === 'define') {
+      return { variable: await vars.defineVariable(projectId, {
+        key,
+        type: requireString(payload, 'type') as any,
+        value: payload.value,
+        label: stringParam(payload, 'label'),
+        description: typeof payload.description === 'string' ? payload.description : undefined,
+        min: typeof payload.min === 'number' ? payload.min : undefined,
+        max: typeof payload.max === 'number' ? payload.max : undefined,
+        agentWritable: typeof payload.agentWritable === 'boolean' ? payload.agentWritable : undefined,
+      }, 'mcp') };
+    }
+    if (operation === 'set') return vars.setVariable(projectId, key, payload.value, 'mcp');
+    if (operation === 'delete') return { deleted: await vars.deleteVariable(projectId, key) };
+    if (operation === 'run') {
+      const extra = payload.payload && typeof payload.payload === 'object' && !Array.isArray(payload.payload) ? payload.payload as Record<string, unknown> : undefined;
+      return vars.runAction(projectId, key, { payload: extra });
+    }
+    throw new Error('operation must be one of: list, define, set, delete, run');
+  },
+};
+
 export const agentizWorkflowMcpTools: IMcpTool[] = [
+  manageWorkflowVariablesTool,
   workflowsTool,
   workflowDetailsTool,
   workflowSchemaTool,
