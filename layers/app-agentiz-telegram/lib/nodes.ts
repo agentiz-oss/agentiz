@@ -5,6 +5,8 @@ import { trackDetachedWork } from '../../app-agentiz/lib/detachedWork';
 import { storeAttachmentFile } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTaskService } from '../../app-agentiz/services/AgentTaskService';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
+import { findExistingTask, isClosedForWork, linksOf, saysMore, type ExistingTask, type RememberedFile } from './existingTask';
+import { AgentTaskComment } from '../../app-agentiz/models/AgentTaskComment';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { batchFileDiskPath, batchText, batchTitle, claimWindow, DEFAULT_WINDOW_MINUTES, releaseWindow, telegramFilesRoot } from './batches';
 import { api } from './bot';
@@ -138,6 +140,13 @@ const taskDocs: NodeDocumentation = {
 
 ## Ответ в чат
 
+## Повторы
+
+Новая задача **не** создаётся, если сообщение относится к существующей: в тексте есть \`#5\`, \`№5\`
+или «к задаче 5»; прислан тот же файл (по id Telegram или по хешу содержимого); повторилась ссылка
+(голый домен не в счёт). Новое (файлы, слова) уходит в ту задачу комментарием, в отменённую — молча,
+без запуска разбора. Узел выходит в порт **attached**; обычно к нему ничего не подключают.
+
 С включённым «Ответить в чат» бот отвечает на первое сообщение пачки: «Задача №N создана: …».
 
 **Номер** — сквозной по проекту (у задач из Telegram), он же в начале названия: «№12 · Не закрывается
@@ -170,6 +179,79 @@ export async function assignNumber(batch: AgentTelegramBatch): Promise<number> {
   throw new Error('unreachable');
 }
 
+/**
+ * The batch belongs to a task that exists: only what is new goes into it — files it does not have,
+ * words as a comment. The comment wakes the triage again, except on a cancelled task.
+ */
+async function addToTask(ctx: NodeContext, batch: AgentTelegramBatch, existing: ExistingTask): Promise<void> {
+  const { task, known } = existing;
+  const messages = batch.messages ?? [];
+  const added: string[] = [];
+  const remembered: RememberedFile[] = [];
+  let failed = false;
+  for (const file of batch.files ?? []) {
+    const uniqueId = messages.find((message) => message.messageId === file.messageId)?.media?.fileUniqueId;
+    remembered.push({ fileUniqueId: uniqueId, sha256: file.sha256 });
+    if (!file.storagePath || (uniqueId && known.has(uniqueId)) || (file.sha256 && known.has(file.sha256))) continue;
+    try {
+      const stored = await storeAttachmentFile({
+        taskId: task.id,
+        fileName: file.fileName,
+        mimeType: file.mimeType,
+        filePath: batchFileDiskPath(file.storagePath),
+        maxBytes: TELEGRAM_FILE_MAX_BYTES,
+        uploadedById: null,
+        uploadedByName: 'telegram',
+      });
+      added.push(stored.fileName);
+    } catch (error) {
+      failed = true;
+      ctx.logger.warn(`[agentiz.telegram.task] файл «${file.fileName}» не приложен: ${(error as Error).message}`);
+    }
+  }
+  await batch.update({ taskId: task.id });
+
+  const text = messages.map((message) => message.text).filter(Boolean).join('\n');
+  const closed = isClosedForWork(task);
+  const news = added.length > 0 || saysMore(text);
+  if (news) {
+    await AgentTaskComment.create({
+      taskId: task.id,
+      authorKind: 'human',
+      authorName: messages[0]?.from ?? 'telegram',
+      authorId: null,
+      runId: null,
+      body: [`Дополнение из Telegram (${messages[0]?.from ?? ''}):`, text || '(без текста)', added.length ? `Файлы: ${added.join(', ')}` : ''].filter(Boolean).join('\n\n'),
+      origin: 'local',
+      externalId: null,
+      externalUrl: null,
+      externalCreatedAt: null,
+      meta: {
+        kind: 'telegram.reply', chatId: batch.chatId, messageId: messages[0]?.messageId, files: remembered,
+        links: linksOf(messages.flatMap((message) => [message.text, ...(message.links ?? [])]).join('\n')),
+        ...(closed ? { silent: true } : {}),
+      },
+    } as any);
+  }
+  if (!failed) await fs.promises.rm(path.join(telegramFilesRoot(), batch.id), { recursive: true, force: true }).catch(() => {});
+
+  if (ctx.config.reply !== false) {
+    const name = existing.number ? `№${existing.number}` : `«${task.title}»`;
+    const what = existing.why === 'file' ? 'Такой файл уже есть' : existing.why === 'link' ? 'Эта ссылка уже была' : 'Это дополнение';
+    const tail = closed ? 'Задача закрыта, в работу не берётся.' : news ? 'Добавил в неё, новую не создаю.' : 'Новую не создаю.';
+    try {
+      const client = await api();
+      const sent = await client?.sendMessage(batch.chatId, `${what} — задача ${name}. ${tail}`, messages[0]?.messageId);
+      if (sent?.message_id) {
+        await AgentTelegramThread.create({ chatId: batch.chatId, messageId: sent.message_id, taskId: task.id, kind: 'note', text: task.title, answeredAt: null });
+      }
+    } catch (error) {
+      ctx.logger.warn(`[agentiz.telegram.task] ответ в чат не отправлен: ${(error as Error).message}`);
+    }
+  }
+  ctx.logger.info(`[agentiz.telegram.task] пачка ${batch.id} → существующая задача ${task.id} (${existing.why}), новых файлов ${added.length}`);
+}
+
 export const telegramTaskNode: NodeTypeDefinition = {
   type: 'agentiz.telegram.task',
   name: 'Задача из Telegram',
@@ -177,7 +259,8 @@ export const telegramTaskNode: NodeTypeDefinition = {
   docs: taskDocs,
   category: 'Agentiz',
   kind: 'server',
-  ports: { inputs: 1, outputs: ['out'] },
+  // `attached` usually has no edge: the comment it wrote is what starts the next round.
+  ports: { inputs: 1, outputs: ['out', 'attached'] },
   configSchema: {
     type: 'object',
     properties: {
@@ -209,7 +292,20 @@ export const telegramTaskNode: NodeTypeDefinition = {
 
       if (batch.taskId) {
         ctx.logger.info(`[agentiz.telegram.task] пачка ${batchId} уже стала задачей ${batch.taskId}`);
-        return { msg: { ...ctx.msg, payload: { ...payload, taskId: batch.taskId, projectId: batch.projectId } } };
+        // No number of its own: this batch joined an older task.
+        return {
+          msg: { ...ctx.msg, payload: { ...payload, taskId: batch.taskId, projectId: batch.projectId } },
+          ...(batch.number ? {} : { output: 'attached' }),
+        };
+      }
+
+      const existing = await findExistingTask(batch);
+      if (existing) {
+        await addToTask(ctx, batch, existing);
+        return {
+          msg: { ...ctx.msg, payload: { ...payload, taskId: existing.task.id, projectId: batch.projectId } },
+          output: 'attached',
+        };
       }
 
       const prefix = String(ctx.config.title ?? '').trim();

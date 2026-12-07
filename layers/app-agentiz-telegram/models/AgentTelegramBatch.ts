@@ -14,6 +14,8 @@ export interface TelegramBatchMessage {
   /** `@username` of the sender, without the `@`, when they have one. */
   fromUsername?: string;
   text: string;
+  /** Addresses hidden behind words (`text_link`): not in `text`, but part of what was sent. */
+  links?: string[];
   media: TelegramMediaRef | null;
 }
 
@@ -38,6 +40,8 @@ export interface TelegramBatchFile {
   /** The staged copy was deleted after the task adopted it. */
   removed?: boolean;
   error?: string;
+  /** Of the downloaded bytes — how the same video sent again is recognised. */
+  sha256?: string;
 }
 
 /**

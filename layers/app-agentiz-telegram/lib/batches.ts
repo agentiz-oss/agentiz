@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { createHash } from 'crypto';
 import path from 'path';
 import { Op } from 'sequelize';
 import { emitAgentizEvent } from '../../app-agentiz/lib/workflow/events';
@@ -128,6 +129,9 @@ export function extractMessage(message: RawMessage): TelegramBatchMessage | null
   const text = String(message.text ?? message.caption ?? '').trim();
   const media = mediaOf(message);
   if (!text && !media) return null;
+  const links = [...(message.entities ?? []), ...(message.caption_entities ?? [])]
+    .filter((entity: Record<string, any>) => entity.type === 'text_link' && entity.url)
+    .map((entity: Record<string, any>) => String(entity.url));
   const forwarded = message.forward_origin
     ? personName(message.forward_origin.sender_user) || message.forward_origin.sender_user_name
       || personName(message.forward_origin.chat) || message.forward_origin.author_signature || ''
@@ -141,6 +145,7 @@ export function extractMessage(message: RawMessage): TelegramBatchMessage | null
     ...(typeof message.from?.id === 'number' && !message.from.is_bot ? { fromUserId: message.from.id } : {}),
     ...(message.from?.username && !message.from.is_bot ? { fromUsername: String(message.from.username) } : {}),
     text,
+    ...(links.length ? { links } : {}),
     media,
   };
 }
@@ -294,7 +299,9 @@ async function downloadFiles(batch: AgentTelegramBatch): Promise<TelegramBatchFi
       const diskPath = batchFileDiskPath(storagePath);
       const size = await client.downloadTo(media.fileId, `${diskPath}.tmp`, TELEGRAM_FILE_MAX_BYTES);
       await fs.promises.rename(`${diskPath}.tmp`, diskPath);
-      files.push({ ...base, size, storagePath });
+      const hash = createHash('sha256');
+      for await (const chunk of fs.createReadStream(diskPath)) hash.update(chunk as Buffer);
+      files.push({ ...base, size, storagePath, sha256: hash.digest('hex') });
     } catch (error) {
       files.push({ ...base, error: (error as Error).message });
     }

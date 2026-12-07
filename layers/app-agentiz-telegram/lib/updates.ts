@@ -6,6 +6,7 @@ import { AgentProject } from '../../app-agentiz/models/AgentProject';
 import { AgentTask } from '../../app-agentiz/models/AgentTask';
 import { storeAttachmentFile } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTaskComment } from '../../app-agentiz/models/AgentTaskComment';
+import { isClosedForWork, linksOf, type RememberedFile } from './existingTask';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { AgentTelegramBot } from '../models/AgentTelegramBot';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
@@ -280,6 +281,7 @@ async function answer(thread: AgentTelegramThread, message: Record<string, any>)
   const extracted = extractMessage(message);
   const author = authorOf(message);
   const files: string[] = [];
+  const remembered: RememberedFile[] = [];
   if (extracted?.media) {
     try {
       const client = await api();
@@ -298,6 +300,7 @@ async function answer(thread: AgentTelegramThread, message: Record<string, any>)
             uploadedByName: author,
           });
           files.push(stored.fileName);
+          remembered.push({ fileUniqueId: extracted.media.fileUniqueId, sha256: stored.sha256 });
         } finally {
           await fs.promises.rm(staged, { force: true }).catch(() => {});
         }
@@ -326,9 +329,14 @@ async function answer(thread: AgentTelegramThread, message: Record<string, any>)
     externalId: null,
     externalUrl: null,
     externalCreatedAt: null,
-    meta: { kind: 'telegram.reply', chatId: thread.chatId, messageId: message.message_id, threadKind: thread.kind },
+    meta: {
+      kind: 'telegram.reply', chatId: thread.chatId, messageId: message.message_id, threadKind: thread.kind,
+      files: remembered, links: linksOf([text, ...(extracted?.links ?? [])].join('\n')),
+      ...(isClosedForWork(task) ? { silent: true } : {}),
+    },
   } as any);
   if (thread.kind === 'question' && !thread.answeredAt) await thread.update({ answeredAt: new Date() });
-  await reply(thread.chatId, `Принял, добавил в задачу «${task.title}».`, message.message_id);
+  const closed = isClosedForWork(task) ? ' Задача закрыта, в работу не берётся.' : '';
+  await reply(thread.chatId, `Принял, добавил в задачу «${task.title}».${closed}`, message.message_id);
   return 'answered';
 }

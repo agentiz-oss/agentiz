@@ -5,30 +5,77 @@ import type { ExternalRef, NodeContext, NodeDocumentation, NodeTypeDefinition, W
 import { trackDetachedWork } from '../../app-agentiz/lib/detachedWork';
 import { workflowEngine } from '../../app-agentiz/lib/workflow/engineBridge';
 import { AgentTask } from '../../app-agentiz/models/AgentTask';
-import { attachmentDiskPath, deleteAttachment, listTaskAttachments, storeAttachment } from '../../app-agentiz/lib/taskAttachments';
+import { attachmentDiskPath, deleteAttachment, listTaskAttachments, MAX_ATTACHMENTS_PER_TASK, storeAttachment } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { api } from './bot';
 import { mentionOf } from './mention';
-import { cleanup, extractMedia, mediaKindOf, SILENCE_DB } from './media';
-import { noteTranscribeError, transcribe, transcribeConfig } from './transcribe';
+import { clock, cleanup, cutAudio, extractMedia, MAX_FRAMES, mediaKindOf, SILENCE_DB, type ExtractedMedia } from './media';
+import { noteTranscribeError, transcribe, transcribeConfig, type TranscribeConfig } from './transcribe';
 
 /**
  * «Разбор видео»: for every video/voice attachment of the task — frames, a storyboard sheet and the
  * transcript of its sound, attached back to the task, with the transcript also written into the
  * description (that is what the agent's prompt is made of).
  *
- * Derived files are named after their source (`<name>-storyboard.jpg`, `<name>-frame-01.jpg`,
+ * Derived files are named after their source (`<name>-storyboard.jpg`, `<name>-frame-01-at-00m07s.jpg`,
  * `<name>-transcript.txt`), which is also how a second pass knows a file is already done: the node
  * is idempotent, so the comment round can run it again after a reply brought a new video.
  */
 
-const DERIVED = /-(storyboard\.jpg|frame-\d+\.jpg|transcript\.txt)$/;
+const DERIVED = /-(storyboard\.jpg|frame-\d+(-at-\d+m\d\ds)?\.jpg|transcript\.txt)$/;
 const DESCRIPTION_LIMIT = 60_000;
 
 function baseName(fileName: string): string {
   return fileName.replace(/\.[^.]+$/, '') || 'media';
+}
+
+function frameName(base: string, index: number, at: number): string {
+  return `${base}-frame-${String(index + 1).padStart(2, '0')}-at-${clock(at).replace(':', 'm')}s.jpg`;
+}
+
+interface Phrase {
+  start: number;
+  end: number;
+  text: string;
+}
+
+/**
+ * The sound as phrases with their time. Each stretch between pauses is sent on its own: that is
+ * where the timing comes from, with any service of the `/audio/transcriptions` shape — the default
+ * model returns no timestamps itself.
+ */
+async function transcribePhrases(media: ExtractedMedia, base: string, config: TranscribeConfig): Promise<Phrase[]> {
+  const whole = { start: 0, end: media.duration ?? 0 };
+  if (media.segments.length <= 1) {
+    const text = await transcribe(await fs.promises.readFile(media.audio!), `${base}.mp3`, config);
+    return text ? [{ ...(media.segments[0] ?? whole), text }] : [];
+  }
+  const result: Phrase[] = [];
+  // Four at a time: a five-minute video is a couple of dozen requests.
+  for (let from = 0; from < media.segments.length; from += 4) {
+    result.push(...await Promise.all(media.segments.slice(from, from + 4).map(async (segment, offset) => {
+      const target = path.join(media.workDir, `phrase-${from + offset}.mp3`);
+      await cutAudio(media.audio!, segment, target);
+      return { ...segment, text: await transcribe(await fs.promises.readFile(target), `${base}-${from + offset}.mp3`, config) };
+    })));
+  }
+  return result.filter((phrase) => phrase.text);
+}
+
+/** «[00:12–00:19] слова (кадры 03, 04)» — the frames on screen while the phrase was said. */
+function timeline(phrases: Phrase[], media: ExtractedMedia): string {
+  return phrases.map((phrase, index) => {
+    // Up to the next phrase: what is shown in the pause belongs to what was just said.
+    const until = phrases[index + 1]?.start ?? Infinity;
+    const from = index === 0 ? 0 : phrase.start;
+    const frames = media.frames
+      .map((frame, i) => ({ at: frame.at, number: String(i + 1).padStart(2, '0') }))
+      .filter((frame) => frame.at >= from && frame.at < until)
+      .map((frame) => frame.number);
+    return `[${clock(phrase.start)}–${clock(phrase.end)}] ${phrase.text}${frames.length ? ` (кадры ${frames.join(', ')})` : ''}`;
+  }).join('\n');
 }
 
 const docs: NodeDocumentation = {
@@ -40,9 +87,11 @@ const docs: NodeDocumentation = {
 
 Для каждого **видео** и **голосового/аудио** во вложениях задачи (\`msg.payload.taskId\`):
 
-1. ffmpeg достаёт кадры — примерно по одному на 2–3 секунды, от 3 до 12 — и собирает их в одну
-   **раскадровку** (\`<имя>-storyboard.jpg\`), плюс отдельные кадры (\`<имя>-frame-NN.jpg\`);
-2. отделяет звук (моно, 16 кГц) и отдаёт его на **расшифровку**;
+1. отделяет звук (моно, 16 кГц), режет его **по паузам** на фразы и каждую отдаёт на
+   **расшифровку** — так у каждой фразы есть время;
+2. берёт кадры в моменты фраз, при смене экрана и равномерно между ними (не больше 40, меньше — когда видео в задаче несколько), называет их
+   по времени (\`<имя>-frame-NN-at-ММmССs.jpg\`) и собирает **раскадровку**
+   (\`<имя>-storyboard.jpg\`). В расшифровке у каждой фразы перечислены кадры, которые были на экране;
 3. прикладывает кадры и \`<имя>-transcript.txt\` к задаче — оригинал остаётся на месте — и
    дописывает расшифровку в описание задачи, чтобы агент прочитал её в промпте.
 
@@ -108,7 +157,9 @@ async function finishLater(ref: string, work: () => Promise<WorkflowMsg>): Promi
  * group has no message links, so there the reference is the chat's name and the sender's time.
  */
 export async function originalReference(taskId: string, fileName: string): Promise<string> {
-  const batch = await AgentTelegramBatch.findOne({ where: { taskId } });
+  // A task may have been added to by later batches; the one that brought this file names its message.
+  const batches = await AgentTelegramBatch.findAll({ where: { taskId }, order: [['openedAt', 'DESC']] });
+  const batch = batches.find((item) => item.files?.some((file) => file.fileName === fileName));
   const file = batch?.files?.find((item) => item.fileName === fileName);
   const message = batch?.messages?.find((item) => item.messageId === file?.messageId);
   if (!batch || !message) return 'оригинал удалён после разбора';
@@ -170,13 +221,20 @@ export async function analyze(
   const soundless: string[] = [];
   let processed = 0;
 
-  for (const source of sources) {
+  const pending = sources.filter((source) => {
     const base = baseName(source.fileName);
-    if (names.has(`${base}-transcript.txt`) || names.has(`${base}-storyboard.jpg`)) continue;
+    return !names.has(`${base}-transcript.txt`) && !names.has(`${base}-storyboard.jpg`);
+  });
+  for (const [position, source] of pending.entries()) {
+    const base = baseName(source.fileName);
+    // What is left of the task's attachment limit, shared by the files still to do; two slots of
+    // each share are the storyboard and the transcript.
+    const free = MAX_ATTACHMENTS_PER_TASK - (await listTaskAttachments(taskId)).length;
+    const maxFrames = Math.max(1, Math.min(MAX_FRAMES, Math.floor(free / (pending.length - position)) - 2));
     const kind = mediaKindOf(source.fileName, source.mimeType)!;
     let media;
     try {
-      media = await extractMedia(attachmentDiskPath(source), kind);
+      media = await extractMedia(attachmentDiskPath(source), kind, maxFrames);
     } catch (error) {
       ctx.logger.warn(`[agentiz.task.media] ${source.fileName}: ffmpeg — ${(error as Error).message}`);
       sections.push(`## Разбор «${source.fileName}»\n\nНе удалось разобрать файл: ${(error as Error).message.split('\n')[0]}`);
@@ -188,10 +246,11 @@ export async function analyze(
       });
       if (media.storyboard) await attach(media.storyboard, `${base}-storyboard.jpg`, 'image/jpeg');
       for (const [index, frame] of media.frames.entries()) {
-        await attach(frame, `${base}-frame-${String(index + 1).padStart(2, '0')}.jpg`, 'image/jpeg');
+        await attach(frame.path, frameName(base, index, frame.at), 'image/jpeg');
       }
 
       let transcript = '';
+      let timed = '';
       let transcriptNote = '';
       if (!media.audio) {
         transcriptNote = 'звука в файле нет';
@@ -205,7 +264,9 @@ export async function analyze(
         transcriptNote = 'расшифровка не настроена';
       } else {
         try {
-          transcript = await transcribe(await fs.promises.readFile(media.audio), `${base}.mp3`, config);
+          const said = await transcribePhrases(media, base, config);
+          transcript = said.map((phrase) => phrase.text).join(' ');
+          timed = timeline(said, media);
           await noteTranscribeError(null);
           transcriptNote = transcript ? '' : 'речь не распознана';
         } catch (error) {
@@ -215,15 +276,17 @@ export async function analyze(
         }
       }
       const transcriptFile = path.join(media.workDir, 'transcript.txt');
-      await fs.promises.writeFile(transcriptFile, transcript || `(${transcriptNote})`);
+      await fs.promises.writeFile(transcriptFile, timed || `(${transcriptNote})`);
       await attach(transcriptFile, `${base}-transcript.txt`, 'text/plain');
 
       const duration = media.duration ? `${Math.round(media.duration)} с` : 'длительность неизвестна';
       const lines = [`## Разбор «${source.fileName}» (${duration})`];
       if (media.frames.length > 0) {
-        lines.push(`Кадров: ${media.frames.length}, раскадровка — \`${base}-storyboard.jpg\`, кадры — \`${base}-frame-NN.jpg\`.`);
+        lines.push(`Кадров: ${media.frames.length}, раскадровка — \`${base}-storyboard.jpg\`, кадры — \`${base}-frame-NN-at-ММmССs.jpg\` (в имени — момент видео).`);
       }
-      lines.push(transcript ? `Расшифровка звука:\n\n> ${transcript.replace(/\n/g, '\n> ')}` : `Расшифровки нет: ${transcriptNote}.`);
+      lines.push(transcript
+        ? `Расшифровка по времени (в скобках — кадры, которые были на экране, пока это говорили; «здесь» и «вот это» смотри на них):\n\n> ${timed.replace(/\n/g, '\n> ')}`
+        : `Расшифровки нет: ${transcriptNote}.`);
       if (!options.keepOriginal) {
         // Frames, storyboard and transcript are what the agent works from; the original is the
         // heavy part and stays available in the chat. Deleted only now, after everything derived

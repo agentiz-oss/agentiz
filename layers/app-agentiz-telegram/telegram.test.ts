@@ -24,7 +24,7 @@ import { execFileSync } from 'child_process';
 import { claimWindow, closeDueBatches, extractMessage, releaseWindow } from './lib/batches';
 import { BOT_ROW_ID, secretMatches } from './lib/bot';
 import { AGENTIZ_TELEGRAM_BATCH, AGENTIZ_TELEGRAM_QUESTION } from './lib/events';
-import { telegramSendNode } from './lib/sendNode';
+import { sectionOf, telegramSendNode } from './lib/sendNode';
 import { assignNumber, telegramTaskNode } from './lib/nodes';
 import { createLinkCode, handleUpdate, parseLinkCommand } from './lib/updates';
 import { umzugExports } from './migrations/umzugExports';
@@ -369,10 +369,10 @@ describe('telegram bot', () => {
     expect(names).not.toContain('clip.mp4');
     expect(names).toContain('clip-storyboard.jpg');
     expect(names).toContain('clip-transcript.txt');
-    expect(names.filter((name) => /^clip-frame-\d\d\.jpg$/.test(name)).length).toBeGreaterThanOrEqual(3);
+    expect(names.filter((name) => /^clip-frame-\d\d-at-\d\dm\d\ds\.jpg$/.test(name)).length).toBeGreaterThanOrEqual(3);
     const description = (await AgentTask.findByPk(task.id))!.description!;
     expect(description).toContain('смотри видео');
-    expect(description).toContain('> кнопка не нажимается');
+    expect(description).toMatch(/> \[00:00–00:0\d\] кнопка не нажимается \(кадры /);
     expect(description).toContain('оригинал удалён после разбора');
 
     const again = await analyze({ msg: { payload: { taskId: task.id } }, logger: silentLogger });
@@ -380,6 +380,56 @@ describe('telegram bot', () => {
     expect((await listTaskAttachments(task.id)).length).toBe(names.length);
     fs.rmSync(work, { recursive: true, force: true });
   }, 60_000);
+
+  it('a batch about an existing task joins it — by number, same file or same link — and makes no new one', async () => {
+    const make = async (messages: any[]) => {
+      const batch = await AgentTelegramBatch.create({ chatId: '-100', projectId, status: 'closed', openedAt: new Date(), closesAt: new Date(), closedAt: new Date(), messages, files: [], taskId: null, error: null });
+      const result: any = await telegramTaskNode.executor!.execute!({ msg: { payload: { batchId: batch.id } }, config: {}, logger: silentLogger } as unknown as NodeContext);
+      return { output: result.output ?? 'out', taskId: result.msg.payload.taskId as string };
+    };
+    const message = (messageId: number, text: string, unique?: string) => ({
+      messageId, date: new Date().toISOString(), from: 'Иван', text,
+      media: unique ? { kind: 'video', fileId: `f${messageId}`, fileUniqueId: unique, fileName: 'a.mp4', mimeType: 'video/mp4', size: 1 } : null,
+    });
+    const first = await make([message(1, 'не жмётся кнопка https://example.org/post/7?utm_source=x', 'same-video')]);
+    expect(first.output).toBe('out');
+
+    expect(await make([message(2, '', 'same-video')])).toEqual({ output: 'attached', taskId: first.taskId });
+    expect(await make([message(3, 'смотри https://www.example.org/post/7/')])).toEqual({ output: 'attached', taskId: first.taskId });
+    expect(await make([message(4, 'к задаче 1: ещё и на айпаде')])).toEqual({ output: 'attached', taskId: first.taskId });
+    expect(await make([message(5, '#1 и тут')])).toEqual({ output: 'attached', taskId: first.taskId });
+    expect((await make([message(6, 'другое: https://example.org', 'other')])).output).toBe('out');
+
+    // The bare file said nothing new; the three with words became comments.
+    const comments = await AgentTaskComment.findAll({ where: { taskId: first.taskId } });
+    expect(comments.filter((c) => (c.meta as any)?.kind === 'telegram.reply').map((c) => c.body.split('\n\n')[1])).toHaveLength(3);
+  });
+
+  it('send: takes one section of the agent answer', () => {
+    const summary = '**Что не так:** x\n\n**Исправлю:**\n1. кнопку\n2. теги\n\nAGENTIZ_VERDICT: pass';
+    expect(sectionOf(summary, 'Исправлю')).toBe('1. кнопку\n2. теги');
+    expect(sectionOf(summary, 'Нет')).toBe('');
+  });
+
+  it('media: phrases cut at pauses carry their time and the frames shown while they were said', async () => {
+    const video = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vid-')), 'talk.mp4');
+    // Red then blue (a screen change), with sound at 0–6 s and 9–15 s and a pause between.
+    execFileSync('ffmpeg', ['-v', 'error', '-y',
+      '-f', 'lavfi', '-i', 'color=c=red:s=320x240:d=8', '-f', 'lavfi', '-i', 'color=c=blue:s=320x240:d=7',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=15',
+      '-filter_complex', "[0:v][1:v]concat=n=2:v=1[v];[2:a]volume=0:enable='between(t,6,9)'[a]",
+      '-map', '[v]', '-map', '[a]', '-pix_fmt', 'yuv420p', video]);
+    await AgentMediaSettings.create({ id: 'default', apiKey: 'sk-test-key-long-enough-0000', model: null, baseUrl: null, language: null, lastError: null });
+    const task = await AgentTask.create({ projectId, externalId: 'local:talk', title: 'речь', description: '', status: 'new', priority: 'normal', tags: ['telegram'] } as any);
+    await storeAttachment({ taskId: task.id, fileName: 'talk.mp4', mimeType: 'video/mp4', content: fs.readFileSync(video), uploadedById: null, uploadedByName: 'test' });
+
+    await analyze({ msg: { payload: { taskId: task.id } }, logger: silentLogger });
+
+    await task.reload();
+    expect(task.description).toMatch(/\[00:00–00:06\] кнопка не нажимается \(кадры [\d, ]+\)/);
+    expect(task.description).toMatch(/\[00:0[89]–00:15\] кнопка не нажимается \(кадры [\d, ]+\)/);
+    expect(telegram.fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/audio/transcriptions'))).toHaveLength(2);
+  });
 
   it('media: a silent audio track is never sent to the speech model; the original is kept with keepOriginal', async () => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'vid-'));

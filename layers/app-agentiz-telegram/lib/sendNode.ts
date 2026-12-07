@@ -48,6 +48,15 @@ const docs: NodeDocumentation = {
 `,
 };
 
+/** The text under «**Heading:**», up to the next such heading or the verdict marker. */
+export function sectionOf(summary: string, heading: string): string {
+  const start = summary.indexOf(`**${heading}:**`);
+  if (start < 0) return '';
+  const rest = summary.slice(start + heading.length + 5);
+  const end = rest.search(/\n\s*(\*\*[^*\n]+:\*\*|AGENTIZ_VERDICT)/);
+  return (end < 0 ? rest : rest.slice(0, end)).replace(/\*\*|`/g, '').trim();
+}
+
 export const telegramSendNode: NodeTypeDefinition = {
   type: 'agentiz.telegram.send',
   name: 'Написать в Telegram',
@@ -61,6 +70,10 @@ export const telegramSendNode: NodeTypeDefinition = {
     required: ['text'],
     properties: {
       text: { type: 'string', title: 'Текст', description: 'Шаблон: {{payload.…}}, {{vars.…}}' },
+      section: {
+        type: 'string', title: 'Раздел ответа агента',
+        description: 'Имя раздела «**Имя:**» из payload.summary — он будет в {{payload.section}}. Раздела нет — ничего не отправляется',
+      },
       projectId: { type: 'string', title: 'Проект (id)', description: 'Если в payload нет ни chatId, ни projectId' },
       reply: { type: 'boolean', title: 'Ответом на сообщение', description: 'Ответить на payload.messageId', default: false },
       thread: { type: 'string', title: 'Ветка', enum: ['', 'note', 'answer'], description: 'Что значит ответ на это сообщение (нужен payload.taskId)' },
@@ -69,7 +82,14 @@ export const telegramSendNode: NodeTypeDefinition = {
   executor: {
     async execute(ctx: NodeContext): Promise<NodeResult> {
       const payload = (ctx.msg.payload as Record<string, unknown> | undefined) ?? {};
-      const text = fitMessage(renderTemplate(ctx.config.text, ctx.msg).trim());
+      const heading = String(ctx.config.section ?? '').trim();
+      const section = heading ? sectionOf(String(payload.summary ?? ''), heading) : '';
+      if (heading && !section) {
+        ctx.logger.warn(`[agentiz.telegram.send] в ответе агента нет раздела «${heading}»`);
+        return { msg: ctx.msg };
+      }
+      const msg = heading ? { ...ctx.msg, payload: { ...payload, section } } : ctx.msg;
+      const text = fitMessage(renderTemplate(ctx.config.text, msg).trim());
       if (!text) throw new Error('agentiz.telegram.send: пустой текст');
       const client = await api();
       if (!client) throw new Error('agentiz.telegram.send: токен бота не задан');
