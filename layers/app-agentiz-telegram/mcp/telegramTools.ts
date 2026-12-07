@@ -65,7 +65,7 @@ const manageTelegramTool: IMcpTool = {
     'createLinkCode {projectId} — a one-time code (30 min) plus a t.me startgroup link: whichever chat sends it gets linked to the project.',
     'linkChat {chatId, projectId} — link a chat by its Telegram id directly.',
     'unlinkChat {chatId}.',
-    'fireBatch {batchId} — close an open batch now, or re-raise the workflow event of a closed one.',
+    'fireBatch {batchId, force?} — close an open batch now, or re-raise the workflow event of a closed one; force: true does what «force» answered to the bot does — the batch leaves the task it joined as a repeat, its files are fetched again and it becomes a new task.',
     'setTranscription {apiKey?, model?, baseUrl?, language?} — speech-to-text for the «Разбор видео» node (OpenAI /audio/transcriptions shape; default gpt-4o-transcribe). apiKey is write-only; null clears a field.',
   ].join(' '),
   mode: 'protected',
@@ -82,6 +82,7 @@ const manageTelegramTool: IMcpTool = {
       projectId: { type: 'string' },
       chatId: { type: 'string' },
       batchId: { type: 'string' },
+      force: { type: 'boolean' },
       createdBy: { type: 'string' },
     },
   },
@@ -103,7 +104,7 @@ const manageTelegramTool: IMcpTool = {
       case 'unlinkChat':
         return TelegramService.unlinkChat(requiredString(payload, 'chatId'));
       case 'fireBatch':
-        return TelegramService.fireBatch(requiredString(payload, 'batchId'));
+        return TelegramService.fireBatch(requiredString(payload, 'batchId'), { force: payload.force === true });
       case 'setTranscription': {
         const pick = (key: string) => (payload[key] === undefined ? undefined : payload[key] === null ? null : String(payload[key]));
         return TelegramService.setTranscription({ apiKey: pick('apiKey'), model: pick('model'), baseUrl: pick('baseUrl'), language: pick('language') });

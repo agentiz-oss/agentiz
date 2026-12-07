@@ -146,6 +146,11 @@ const taskDocs: NodeDocumentation = {
 или «к задаче 5»; прислан тот же файл (по id Telegram или по хешу содержимого); повторилась ссылка
 (голый домен не в счёт). Новое (файлы, слова) уходит в ту задачу комментарием, в отменённую — молча,
 без запуска разбора. Узел выходит в порт **attached**; обычно к нему ничего не подключают.
+Тот же файл или ссылка после того, как задачу **отменили**, — уже новая задача: «всё ещё не сделано».
+
+Ошиблись — ответьте на сообщение бота «Такой файл уже есть…» словом \`force\` (или «форс»,
+«принудительно»): бот заново скачает файлы той пачки и поднимет её ещё раз с \`payload.force\`, а
+этот узел заведёт из неё отдельную задачу и выйдет в **out**, как обычно.
 
 С включённым «Ответить в чат» бот отвечает на первое сообщение пачки: «Задача №N создана: …».
 
@@ -238,12 +243,13 @@ async function addToTask(ctx: NodeContext, batch: AgentTelegramBatch, existing: 
   if (ctx.config.reply !== false) {
     const name = existing.number ? `№${existing.number}` : `«${task.title}»`;
     const what = existing.why === 'file' ? 'Такой файл уже есть' : existing.why === 'link' ? 'Эта ссылка уже была' : 'Это дополнение';
-    const tail = closed ? 'Задача закрыта, в работу не берётся.' : news ? 'Добавил в неё, новую не создаю.' : 'Новую не создаю.';
+    const tail = (closed ? 'Задача закрыта, в работу не берётся.' : news ? 'Добавил в неё, новую не создаю.' : 'Новую не создаю.')
+      + ' Нужна отдельная задача — ответьте на это сообщение словом force.';
     try {
       const client = await api();
       const sent = await client?.sendMessage(batch.chatId, `${what} — задача ${name}. ${tail}`, messages[0]?.messageId);
       if (sent?.message_id) {
-        await AgentTelegramThread.create({ chatId: batch.chatId, messageId: sent.message_id, taskId: task.id, kind: 'note', text: task.title, answeredAt: null });
+        await AgentTelegramThread.create({ chatId: batch.chatId, messageId: sent.message_id, taskId: task.id, kind: 'duplicate', text: batch.id, answeredAt: null });
       }
     } catch (error) {
       ctx.logger.warn(`[agentiz.telegram.task] ответ в чат не отправлен: ${(error as Error).message}`);
@@ -299,7 +305,7 @@ export const telegramTaskNode: NodeTypeDefinition = {
         };
       }
 
-      const existing = await findExistingTask(batch);
+      const existing = payload.force ? null : await findExistingTask(batch);
       if (existing) {
         await addToTask(ctx, batch, existing);
         return {

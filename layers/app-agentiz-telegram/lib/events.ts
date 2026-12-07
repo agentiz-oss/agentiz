@@ -23,6 +23,11 @@ export interface AgentizTelegramBatchPayload {
   authors: string[];
   openedAt: string;
   closedAt: string;
+  /**
+   * Somebody answered «force» to the bot's «такой файл уже есть»: make a task of this batch even
+   * though it looks like an existing one. Absent on every ordinary batch.
+   */
+  force?: true;
 }
 
 export class EventAgentizTelegramBatch {

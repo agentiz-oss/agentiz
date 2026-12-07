@@ -26,7 +26,7 @@ import { BOT_ROW_ID, secretMatches } from './lib/bot';
 import { AGENTIZ_TELEGRAM_BATCH, AGENTIZ_TELEGRAM_QUESTION } from './lib/events';
 import { sectionOf, telegramSendNode } from './lib/sendNode';
 import { assignNumber, telegramTaskNode } from './lib/nodes';
-import { createLinkCode, handleUpdate, parseLinkCommand } from './lib/updates';
+import { createLinkCode, handleUpdate, isForce, parseLinkCommand } from './lib/updates';
 import { umzugExports } from './migrations/umzugExports';
 
 const silentLogger = { debug() {}, info() {}, warn() {}, error() {} };
@@ -403,6 +403,56 @@ describe('telegram bot', () => {
     // The bare file said nothing new; the three with words became comments.
     const comments = await AgentTaskComment.findAll({ where: { taskId: first.taskId } });
     expect(comments.filter((c) => (c.meta as any)?.kind === 'telegram.reply').map((c) => c.body.split('\n\n')[1])).toHaveLength(3);
+  });
+
+  it('«force» in reply to «такой файл уже есть» re-downloads that batch and makes a task of it anyway', async () => {
+    await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'supergroup', linkedBy: null, isActive: true, lastMessageAt: null });
+    const sendVideo = async (minutesAhead: number) => {
+      await handleUpdate(message({ video: { file_id: `vid${minutesAhead}`, file_unique_id: 'same-video', file_size: 11, mime_type: 'video/mp4', file_name: 'rec.mp4' } }));
+      await closeDueBatches(new Date(Date.now() + minutesAhead * 60_000));
+      return telegramTaskNode.executor!.execute(context({}, emitted.at(-1)!.payload)) as Promise<{ msg: { payload: any }; output?: string }>;
+    };
+    const first = await sendVideo(6);
+    const again = await sendVideo(12);
+    expect(again.output).toBe('attached');
+    expect(again.msg.payload.taskId).toBe(first.msg.payload.taskId);
+    const note = telegram.sent.at(-1) as any;
+    expect(note.text).toContain('Такой файл уже есть — задача №1');
+    expect(note.text).toContain('force');
+    const thread = (await AgentTelegramThread.findOne({ where: { kind: 'duplicate' } }))!;
+    const joined = (await AgentTelegramBatch.findByPk(thread.text!))!;
+    expect(fs.existsSync(path.join(process.env.AGENTIZ_TELEGRAM_FILES_DIR!, joined.id))).toBe(false);
+
+    // Not a command: an ordinary reply still goes into the task.
+    expect(await handleUpdate(message({ text: 'ок', reply_to_message: { message_id: thread.messageId } }))).toBe('answered');
+    expect(isForce('Force!')).toBe(true);
+    expect(isForce('@agentiz_ai_bot форс')).toBe(true);
+    expect(isForce('force please')).toBe(false);
+
+    emitted.length = 0;
+    expect(await handleUpdate(message({ text: 'force', reply_to_message: { message_id: thread.messageId } }))).toBe('forced');
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].payload).toMatchObject({ batchId: joined.id, force: true, fileCount: 1 });
+    expect(telegram.sent.at(-1)!.text).toContain('завожу отдельную задачу');
+
+    const forced = await telegramTaskNode.executor!.execute(context({}, emitted[0].payload)) as { msg: { payload: any }; output?: string };
+    expect(forced.output ?? 'out').toBe('out');
+    expect(forced.msg.payload.taskId).not.toBe(first.msg.payload.taskId);
+    expect(forced.msg.payload.taskNumber).toBe(2);
+    expect((await listTaskAttachments(forced.msg.payload.taskId)).map((file) => file.fileName)).toEqual(['rec.mp4']);
+  });
+
+  it('«force» on a «уже есть» note sent before the duplicate kind existed finds the batch by task and time', async () => {
+    await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'supergroup', linkedBy: null, isActive: true, lastMessageAt: null });
+    const task = await AgentTask.create({ projectId, externalId: 'local:n6', title: '№6 · видео', status: 'new', priority: 'normal', tags: ['telegram'] } as any);
+    const batch = await AgentTelegramBatch.create({ chatId: String(group.id), projectId, status: 'closed', openedAt: new Date(Date.now() - 120_000), closesAt: new Date(), closedAt: new Date(Date.now() - 60_000), taskId: task.id, error: null,
+      messages: [{ messageId: 55, date: new Date().toISOString(), from: 'Иван', text: '', media: { kind: 'video', fileId: 'old-file', fileUniqueId: 'u-old', fileName: 'rec.mp4', mimeType: 'video/mp4', size: 11 } }],
+      files: [{ messageId: 55, kind: 'video', fileName: 'rec.mp4', mimeType: 'video/mp4', size: 11, sha256: 'x', storagePath: 'gone/55-rec.mp4' }] } as any);
+    await AgentTelegramThread.create({ chatId: String(group.id), messageId: 777, taskId: task.id, kind: 'note', text: task.title, answeredAt: null });
+
+    expect(await handleUpdate(message({ text: 'force', reply_to_message: { message_id: 777 } }))).toBe('forced');
+    expect(emitted.at(-1)!.payload).toMatchObject({ batchId: batch.id, force: true, fileCount: 1 });
+    expect((await AgentTelegramBatch.findByPk(batch.id))!.taskId).toBeNull();
   });
 
   it('send: takes one section of the agent answer', () => {

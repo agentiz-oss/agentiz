@@ -310,11 +310,24 @@ async function downloadFiles(batch: AgentTelegramBatch): Promise<TelegramBatchFi
 }
 
 /** Re-raises the event of a closed batch. Also what `closeBatch` ends with. */
-export async function emitBatch(batch: AgentTelegramBatch): Promise<AgentizTelegramBatchPayload> {
+export async function emitBatch(batch: AgentTelegramBatch, options: { force?: boolean } = {}): Promise<AgentizTelegramBatchPayload> {
   const chat = await AgentTelegramChat.findOne({ where: { chatId: batch.chatId } });
-  const payload = batchPayload(batch, chat?.title ?? null);
+  const payload: AgentizTelegramBatchPayload = { ...batchPayload(batch, chat?.title ?? null), ...(options.force ? { force: true as const } : {}) };
   emitAgentizEvent(AGENTIZ_TELEGRAM_BATCH, payload);
   return payload;
+}
+
+/**
+ * «force» on a batch that joined an existing task: it is detached from that task and raised again,
+ * marked so the task node makes a new task of it. Its files were removed when it joined (or were
+ * never kept, being known already), so they are fetched from Telegram once more — `file_id` stays
+ * valid for the bot that received it.
+ */
+export async function forceBatch(batch: AgentTelegramBatch): Promise<AgentizTelegramBatchPayload> {
+  await fs.promises.rm(path.join(telegramFilesRoot(), batch.id), { recursive: true, force: true }).catch(() => {});
+  const files = await downloadFiles(batch);
+  await batch.update({ files, taskId: null });
+  return emitBatch(batch, { force: true });
 }
 
 export async function closeBatch(batch: AgentTelegramBatch): Promise<AgentizTelegramBatchPayload | null> {

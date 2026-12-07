@@ -2,7 +2,7 @@ import { AgentProject } from '../../app-agentiz/models/AgentProject';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { AgentTelegramBot } from '../models/AgentTelegramBot';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
-import { batchPayload, closeBatch, emitBatch, serializedPerChat } from '../lib/batches';
+import { batchPayload, closeBatch, emitBatch, forceBatch, serializedPerChat } from '../lib/batches';
 import { BOT_ROW_ID, botRow, ensureWebhook, envToken, publicOrigin, resolveToken, WEBHOOK_PATH } from '../lib/bot';
 import { TelegramApi } from '../lib/telegramApi';
 import { createLinkCode } from '../lib/updates';
@@ -189,9 +189,14 @@ export class TelegramService {
   }
 
   /** Closes an open batch now (instead of waiting out the window), or re-raises a closed one. */
-  static async fireBatch(batchId: string): Promise<Record<string, unknown>> {
+  static async fireBatch(batchId: string, options: { force?: boolean } = {}): Promise<Record<string, unknown>> {
     const batch = await AgentTelegramBatch.findByPk(batchId);
     if (!batch) throw new Error(`Пачка ${batchId} не найдена`);
+    // The same as «force» answered in the chat: detached from the task it joined, files fetched again.
+    if (options.force) {
+      if (batch.status !== 'closed') throw new Error(`force — только для закрытой пачки, эта в статусе ${batch.status}`);
+      return { closed: false, forced: true, payload: await forceBatch(batch) };
+    }
     if (batch.status === 'open') {
       const payload = await serializedPerChat(batch.chatId, () => closeBatch(batch));
       return { closed: true, payload };

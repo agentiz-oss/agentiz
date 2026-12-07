@@ -93,6 +93,9 @@ export async function findExistingTask(batch: AgentTelegramBatch): Promise<Exist
   const found = async (taskId: string, why: ExistingTask['why']): Promise<ExistingTask | null> => {
     const task = await AgentTask.findByPk(taskId);
     if (!task) return null;
+    // Only a task named outright may be a closed one. The same file or link sent after the task was
+    // closed means «it is still not done» — that is a new task, not a note on a dead one.
+    if (why !== 'reference' && isClosedForWork(task)) return null;
     const number = earlier.find((item) => item.taskId === taskId && item.number)?.number ?? null;
     return { task, number, why, known: new Set(mine.filter((value) => filesOfTask.get(taskId)?.has(value))) };
   };

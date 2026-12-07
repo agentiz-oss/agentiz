@@ -11,7 +11,8 @@ import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { AgentTelegramBot } from '../models/AgentTelegramBot';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
 import { AgentTelegramLinkCode } from '../models/AgentTelegramLinkCode';
-import { appendMessage, authorOf, extractMessage, telegramFilesRoot } from './batches';
+import { appendMessage, authorOf, extractMessage, forceBatch, telegramFilesRoot } from './batches';
+import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { api, BOT_ROW_ID, botRow } from './bot';
 import { TELEGRAM_FILE_MAX_BYTES } from './telegramApi';
 import { emitAgentizEvent } from '../../app-agentiz/lib/workflow/events';
@@ -34,6 +35,7 @@ export type UpdateOutcome =
   | 'link_rejected'
   | 'appended'
   | 'answered'
+  | 'forced'
   | 'ignored_mention'
   | 'question'
   | 'ignored_unlinked'
@@ -252,6 +254,10 @@ export async function handleUpdate(update: Record<string, any>): Promise<UpdateO
     if (thread?.kind === 'answer') {
       return raiseQuestion(chat, message, questionToBot(message, await botRow()) ?? text, thread);
     }
+    if (thread && isForce(text)) {
+      const batch = await joinedBatch(thread);
+      if (batch) return force(batch, message);
+    }
     if (thread) return answer(thread, message);
   }
 
@@ -339,4 +345,35 @@ async function answer(thread: AgentTelegramThread, message: Record<string, any>)
   const closed = isClosedForWork(task) ? ' Задача закрыта, в работу не берётся.' : '';
   await reply(thread.chatId, `Принял, добавил в задачу «${task.title}».${closed}`, message.message_id);
   return 'answered';
+}
+
+/** «force», «форс», «принудительно» — alone, maybe after the bot's mention. */
+export function isForce(text: string): boolean {
+  return /^(?:@\w+\s+)?(?:force|форс|принудительно)[\s.!]*$/iu.test(text.trim());
+}
+
+/**
+ * The batch the bot's «такой файл уже есть» was about. A `duplicate` note names it; a `note` sent
+ * before that kind existed did not, so there it is the newest batch of that chat joined to the task
+ * (joined = no number of its own) before the note was sent.
+ */
+async function joinedBatch(thread: AgentTelegramThread): Promise<AgentTelegramBatch | null> {
+  if (thread.kind === 'duplicate') return thread.text ? AgentTelegramBatch.findByPk(thread.text) : null;
+  if (thread.kind !== 'note') return null;
+  return AgentTelegramBatch.findOne({
+    where: { chatId: thread.chatId, taskId: thread.taskId, number: null, status: 'closed', closedAt: { [Op.lte]: thread.createdAt } },
+    order: [['closedAt', 'DESC']],
+  });
+}
+
+/** Detaches the batch from the task it joined and raises it again as a new task — the graph does the rest. */
+async function force(batch: AgentTelegramBatch, message: Record<string, any>): Promise<UpdateOutcome> {
+  try {
+    await forceBatch(batch);
+  } catch (error) {
+    await reply(batch.chatId, `Не получилось запустить принудительно: ${(error as Error).message}`, message.message_id);
+    return 'ignored';
+  }
+  await reply(batch.chatId, 'Принято: завожу отдельную задачу и разбираю заново.', message.message_id);
+  return 'forced';
 }
