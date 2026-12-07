@@ -1134,7 +1134,10 @@ export const taskCreateNode: NodeTypeDefinition = {
             projectId,
             title,
             releaseTaskId: taskId,
-            sourceTaskIds: previous.taskIds ?? [],
+            // `taskIds` is what `agentiz.tasks.query` hands over, `sourceTaskIds` what the batch and
+            // quiet nodes do. Reading only the first wiped the second, and every
+            // `agentiz.tasks.finish` after a quiet → create → pipeline publication threw.
+            sourceTaskIds: previous.taskIds ?? previous.sourceTaskIds ?? [],
           },
         },
       };

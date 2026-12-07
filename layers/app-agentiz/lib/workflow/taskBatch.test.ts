@@ -14,6 +14,7 @@ import { AgentProject } from '../../models/AgentProject';
 import { AgentTask } from '../../models/AgentTask';
 import { listTaskAttachments, storeAttachment } from '../taskAttachments';
 import { tasksBatchNode, tasksFinishNode, tasksQuietNode } from './taskBatchNodes';
+import { taskCreateNode } from './nodes';
 
 /**
  * «Накопилось 3 — или старшая ждёт сутки — делаем одним заходом, потом закрываем все».
@@ -156,6 +157,16 @@ describe('agentiz.tasks.batch / agentiz.tasks.finish', () => {
     await ago(done.id, 120);
     expect((await quiet()).output).toBe('ready');
     expect((await AgentTask.findByPk(done.id))!.workflowStatus).toBe('публикуется');
+  });
+
+  it('quiet → task.create keeps the list of tasks being published, so finish can close or return them', async () => {
+    const done = await task('done', { status: 'done', workflowStatus: 'ждёт публикации' });
+    await ago(done.id, 120);
+    const ready = await quiet();
+    const created = (await taskCreateNode.executor!.execute(context(
+      { projectId, title: 'Публикация: {{payload.count}}', tags: 'publish' }, ready.msg.payload as Record<string, unknown>,
+    ))) as Result;
+    expect((created.msg.payload as any).sourceTaskIds).toEqual([done.id]);
   });
 
   it('quiet: a task that arrived 20 minutes ago holds the publication; a batch in flight too', async () => {
