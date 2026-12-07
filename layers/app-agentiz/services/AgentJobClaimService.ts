@@ -9,7 +9,13 @@ import { AgentCapacityService } from './AgentCapacityService';
 import { AgentPipelineService } from './AgentPipelineService';
 
 /** How many locked candidates one claim walks before giving up; JS-side checks skip within them. */
-const CANDIDATE_BATCH = 5;
+const CANDIDATE_BATCH = 20;
+
+/** The worker directory a job runs in, if it is pinned to one (`worker_workspace` runs and git jobs). */
+function jobWorkspacePath(job: AgentRunJob): string | null {
+  const workspace = (job.snapshot as { workspace?: { path?: unknown } } | null)?.workspace;
+  return typeof workspace?.path === 'string' && workspace.path ? workspace.path : null;
+}
 
 export interface ClaimOptions {
   /**
@@ -112,7 +118,26 @@ export class AgentJobClaimService {
         skipLocked: true,
       });
 
+      // One directory, one job at a time. The worker takes an exclusive lock on a pinned workspace
+      // and fails the run outright when another slot holds it, so a second job for the same folder
+      // must stay queued here until the first one leaves `leased`/`running`. Race-free across the
+      // worker's slots thanks to the worker-row lock above.
+      const busyPaths = new Set<string>();
+      if (candidates.some((candidate) => jobWorkspacePath(candidate))) {
+        const active = await AgentRunJob.findAll({
+          where: { workerId: worker.id, status: { [Op.in]: ['leased', 'running'] } },
+          attributes: ['id', 'snapshot'],
+          transaction,
+        });
+        for (const running of active) {
+          const path = jobWorkspacePath(running);
+          if (path) busyPaths.add(path);
+        }
+      }
+
       for (const candidate of candidates) {
+        const workspacePath = jobWorkspacePath(candidate);
+        if (workspacePath && busyPaths.has(workspacePath)) continue;
         // Exact `mixed` check against the snapshot's full key list — SQL only sees the column.
         if (gatedKeys.length > 0 && candidate.harnessKey === MIXED_HARNESS_KEY) {
           const keys = AgentCapacityService.jobHarnessKeys(candidate);
