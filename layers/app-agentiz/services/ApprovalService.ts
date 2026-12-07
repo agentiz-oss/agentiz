@@ -11,7 +11,7 @@ import { AgentRun } from '../models/AgentRun';
 import { AgentTask } from '../models/AgentTask';
 import { AgentTaskAttachment } from '../models/AgentTaskAttachment';
 import { AgentTaskComment } from '../models/AgentTaskComment';
-import { attachmentDiskPath } from '../lib/taskAttachments';
+import { ensureAttachmentBytes } from '../lib/workerFiles';
 import { speechToText } from '../lib/speechToText';
 import { assertCan, type AccessActor } from '../lib/access/projectAccess';
 import { PROJECT_TOKENS } from '../lib/access/tokens';
@@ -184,7 +184,7 @@ async function transcribeVoices(attachments: AgentTaskAttachment[]): Promise<str
       continue;
     }
     try {
-      const text = await provider.transcribe(await readFile(attachmentDiskPath(voice)), voice.fileName);
+      const text = await provider.transcribe(await readFile(await ensureAttachmentBytes(voice)), voice.fileName);
       texts.push(text ? `🎤 ${text}` : `🎤 ${voice.fileName}: в записи не распознано слов`);
     } catch (error) {
       texts.push(`🎤 ${voice.fileName}: не удалось расшифровать (${(error as Error).message.slice(0, 200)})`);

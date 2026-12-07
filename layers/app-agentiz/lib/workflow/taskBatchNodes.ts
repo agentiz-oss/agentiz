@@ -9,6 +9,7 @@ import {
   MAX_ATTACHMENTS_PER_TASK,
   storeAttachment,
 } from '../taskAttachments';
+import { cloneWorkerFile, isWorkerFile } from '../workerFiles';
 import type { AgentTaskStatus } from '../../types/agentiz';
 import { tasksBatchDocs, tasksFinishDocs, tasksQuietDocs } from './nodeDocs';
 
@@ -130,6 +131,11 @@ async function copyAttachments(
         continue;
       }
       try {
+        if (isWorkerFile(attachment)) {
+          await cloneWorkerFile(attachment, targetTaskId);
+          copied += 1;
+          continue;
+        }
         const content = await fs.promises.readFile(attachmentDiskPath(attachment));
         await storeAttachment({
           taskId: targetTaskId,

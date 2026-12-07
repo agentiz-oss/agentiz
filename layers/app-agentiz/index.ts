@@ -100,6 +100,7 @@ import { AGENT_API_BASE, createAgentApiRouter } from './lib/agentApi/agentApiRou
 import { createPrivacyPolicyRouter, PRIVACY_POLICY_PATH } from './lib/privacyPolicyRouter';
 import { scheduleServerVersionAnnouncement } from './lib/serverVersion';
 import { startMachineTaskDigest, stopMachineTaskDigest } from './lib/notifications/machineTasks';
+import { startWorkerFileSweeper, stopWorkerFileSweeper } from './lib/workerFiles';
 import { agentizMcpTools } from './mcp/agentizTools';
 import type { IMcpTool } from '@nodeknit/app-mcp';
 import { adminizerModuleStylesheet } from './lib/adminizerModuleUrl';
@@ -547,6 +548,8 @@ export class AppAgentiz extends AbstractApp {
         this.cancelVersionAnnouncement = scheduleServerVersionAnnouncement();
         // The hourly summary of machine-made tasks' routine events (lib/notifications/machineTasks.ts).
         startMachineTaskDigest();
+        // Bytes pulled from workers are a cache: deleted after a couple of days (lib/workerFiles.ts).
+        startWorkerFileSweeper();
 
         if (process.env.AGENTIZ_SYNC_ENABLED === 'true') {
             this.syncTask = cron.schedule(SYNC_CRON, () => {
@@ -688,6 +691,7 @@ export class AppAgentiz extends AbstractApp {
         this.cancelVersionAnnouncement?.();
         this.cancelVersionAnnouncement = null;
         stopMachineTaskDigest();
+        stopWorkerFileSweeper();
         // Реестр навигации переживает наш аппликейшн: `add()` бросает на повторное имя, поэтому
         // ссылки надо снять, иначе повторный mount() в разработке зальёт консоль предупреждениями
         // и оставит в поиске адреса выключенного приложения. Владелец (`this.appId`) — то, что

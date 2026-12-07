@@ -231,6 +231,23 @@ export function describeAttachment(attachment: AgentTaskAttachment): Record<stri
     sha256: attachment.sha256,
     uploadedByName: attachment.uploadedByName,
     createdAt: attachment.createdAt,
+    ...workerFileFields(attachment),
+  };
+}
+
+/**
+ * What a file pulled from a worker (lib/workerFiles.ts) adds to the wire shape: where it lives and
+ * whether its bytes are on the server right now. Nothing for an ordinary upload, so the shape of
+ * every attachment written before worker files existed is unchanged.
+ */
+function workerFileFields(attachment: AgentTaskAttachment): Record<string, unknown> {
+  if (attachment.source !== 'worker') return {};
+  const available = Boolean(attachment.cachedUntil && attachment.cachedUntil.getTime() > Date.now())
+    && fs.existsSync(attachmentDiskPath(attachment));
+  return {
+    source: 'worker',
+    available,
+    ...(attachment.fetchState === 'failed' && attachment.fetchError ? { unavailableReason: attachment.fetchError } : {}),
   };
 }
 

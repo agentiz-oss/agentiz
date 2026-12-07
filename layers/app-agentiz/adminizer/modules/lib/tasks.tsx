@@ -3,7 +3,6 @@ import { AlertTriangle, ArrowUpRight, Paperclip, Play, Plus } from 'lucide-react
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -13,6 +12,7 @@ import { href } from '../../../lib/panel/routeTree';
 import { DEFAULT_TASK_VIEW, TASK_VIEWS, taskView, taskViewCount } from '../../../lib/taskViews';
 import { Filter, FilterBar, SearchInput } from './blocks';
 import { InboxDecision, type PanelInboxItem } from './inbox';
+import { MediaPreview, MediaThumb, attachmentUrl, formatBytes, isMedia, type MediaAttachment } from './media';
 import { ago, plural, queryParam, setQueryParam, shortId } from './format';
 import { EmptyState, Facts, Page, PageHeader } from './page';
 import { StatusBadge, statusLabel, triggerLabel } from './status';
@@ -85,14 +85,7 @@ export interface TaskList {
   statusCounts: Record<string, number>;
 }
 
-interface TaskAttachment {
-  id: string;
-  fileName: string;
-  mimeType?: string | null;
-  sizeBytes: number;
-  uploadedByName?: string | null;
-  createdAt?: string;
-}
+type TaskAttachment = MediaAttachment;
 
 interface TaskComment {
   id: string;
@@ -209,16 +202,6 @@ function taskNumber(task: TaskRow): string {
   return shortId(task.id);
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} Б`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
-  return `${(bytes / 1024 / 1024).toFixed(1)} МБ`;
-}
-
-const attachmentUrl = (id: string, inline = false) =>
-  `${TASKS_API}?_method=downloadAttachment&attachmentId=${encodeURIComponent(id)}${inline ? '&inline=1' : ''}`;
-
-const isImage = (attachment: TaskAttachment) => (attachment.mimeType ?? '').startsWith('image/');
 
 /** One file, as a raw body: the name and the task travel in the query (see `taskRoutes.ts`). */
 async function uploadAttachment(taskId: string, file: File): Promise<void> {
@@ -1290,21 +1273,15 @@ function FilesTab({ details, onChanged }: { details: TaskDetails; onChanged: () 
         <ul className="divide-y rounded-lg border">
           {details.attachments.map((attachment) => (
             <li key={attachment.id} className="flex items-center gap-3 px-4 py-2.5">
-              {isImage(attachment) ? (
-                <button type="button" onClick={() => setPreview(attachment)} title="Показать">
-                  <img
-                    src={attachmentUrl(attachment.id, true)}
-                    alt={attachment.fileName}
-                    className="size-10 rounded border object-cover"
-                  />
-                </button>
+              {isMedia(attachment) ? (
+                <MediaThumb attachment={attachment} onOpen={() => setPreview(attachment)} className="size-12 shrink-0" />
               ) : (
                 <Paperclip className="size-4 shrink-0 text-muted-foreground" />
               )}
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm">{attachment.fileName}</span>
                 <span className="block text-xs text-muted-foreground">
-                  {[formatBytes(attachment.sizeBytes), attachment.uploadedByName, formatDateTime(attachment.createdAt)]
+                  {[formatBytes(attachment.sizeBytes, attachment), attachment.uploadedByName, formatDateTime(attachment.createdAt)]
                     .filter(Boolean).join(' · ')}
                 </span>
               </span>
@@ -1324,14 +1301,12 @@ function FilesTab({ details, onChanged }: { details: TaskDetails; onChanged: () 
         </ul>
       )}
 
-      <Dialog open={preview !== null} onOpenChange={(open: boolean) => { if (!open) setPreview(null); }}>
-        <DialogContent className="max-w-3xl">
-          <DialogHeader><DialogTitle className="truncate">{preview?.fileName}</DialogTitle></DialogHeader>
-          {preview && (
-            <img src={attachmentUrl(preview.id, true)} alt={preview.fileName} className="max-h-[70vh] w-full object-contain" />
-          )}
-        </DialogContent>
-      </Dialog>
+      <MediaPreview
+        attachment={preview}
+        onClose={() => setPreview(null)}
+        items={details.attachments.filter(isMedia)}
+        onNavigate={setPreview}
+      />
     </div>
   );
 }

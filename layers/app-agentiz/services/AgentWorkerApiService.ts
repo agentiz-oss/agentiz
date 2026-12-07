@@ -16,7 +16,6 @@ import { AgentRepository } from '../models/AgentRepository';
 import type { AgentRunLogLevel, AgentRunVerdict, AgentTaskStatus } from '../types/agentiz';
 import type { FileChange, FileOp } from '../lib/git';
 import { normalizeFileChanges, requireGitConnectionAuthority } from '../lib/git';
-import { attachmentDiskPath } from '../lib/taskAttachments';
 import { alignState } from '../lib/harnessAlign';
 import { extractVerdict } from '../lib/runVerdict';
 import { AgentRunDiff } from '../models/AgentRunDiff';
@@ -826,7 +825,7 @@ export class AgentWorkerApiService {
     body: unknown,
     authHeader: string,
     ip?: string | null,
-  ): Promise<{ diskPath: string; fileName: string; mimeType: string | null; sizeBytes: number }> {
+  ): Promise<AgentTaskAttachment> {
     const worker = await this.authorize(authHeader, ip);
     const payload = objectBody(body);
     const job = await this.requireLeasedJob(jobId, payload, worker);
@@ -839,12 +838,7 @@ export class AgentWorkerApiService {
       // as "skip this file with a warning", and there is nothing else it could do about either.
       throw new WorkerApiError(404, 'Attachment not found for this job');
     }
-    return {
-      diskPath: attachmentDiskPath(attachment),
-      fileName: attachment.fileName,
-      mimeType: attachment.mimeType,
-      sizeBytes: attachment.sizeBytes,
-    };
+    return attachment;
   }
 
   static async release(jobId: string, body: unknown, authHeader: string, ip?: string | null): Promise<Record<string, unknown>> {

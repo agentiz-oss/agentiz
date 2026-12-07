@@ -67,6 +67,44 @@ export class AgentTaskAttachment extends Model<
   @Column({ type: DataType.STRING, allowNull: true })
   declare uploadedByName: string | null;
 
+  /**
+   * `worker` — a file that lives in a worker's project directory and is only *named* here (an agent
+   * pointed at it from `POST /requests` or `POST /tasks/:id/files`). The bytes are pulled from the
+   * worker on demand, cached under `storagePath` until `cachedUntil` and then dropped; the row
+   * stays, so the next reader pulls them again. NULL — an ordinary upload whose bytes live here for
+   * good (everything written before the column). See lib/workerFiles.ts.
+   */
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare source: CreationOptional<string | null>;
+
+  /** Worker that holds the file (`source: worker`). */
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare workerId: CreationOptional<string | null>;
+
+  /** The project directory on that worker the file must stay inside (absolute, worker's view). */
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare workerRoot: CreationOptional<string | null>;
+
+  /** Path of the file relative to `workerRoot`, as the agent named it. */
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare workerPath: CreationOptional<string | null>;
+
+  /** `pending` (asked, nobody took it) → `fetching` (a worker took it) → `ready` | `failed`. */
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare fetchState: CreationOptional<string | null>;
+
+  /** When the current fetch was asked for / taken — a `fetching` older than the lease is re-offered. */
+  @Column({ type: DataType.DATE, allowNull: true })
+  declare fetchRequestedAt: CreationOptional<Date | null>;
+
+  /** Why the last fetch failed, in the worker's words. */
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare fetchError: CreationOptional<string | null>;
+
+  /** Cached bytes are deleted after this moment; NULL — nothing cached (or not a worker file). */
+  @Column({ type: DataType.DATE, allowNull: true })
+  declare cachedUntil: CreationOptional<Date | null>;
+
   @Column({ type: DataType.DATE, defaultValue: DataType.NOW })
   declare createdAt: Date;
 

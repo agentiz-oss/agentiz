@@ -133,6 +133,7 @@ import {
 import { up as upConfigRevisions, down as downConfigRevisions } from './umzug/1788002000000_config_revisions';
 import { up as upWorkflowVariables, down as downWorkflowVariables } from './umzug/1788002100000_workflow_variables';
 import { up as upHumanRequests, down as downHumanRequests } from './umzug/1788002200000_human_requests';
+import { up as upWorkerFiles, down as downWorkerFiles } from './umzug/1788002300000_worker_files';
 
 export const umzugExports: Migration[] = [
   {
@@ -399,5 +400,11 @@ export const umzugExports: Migration[] = [
     timestamp: 1788002200000,
     up: upHumanRequests,
     down: downHumanRequests,
+  },
+  {
+    name: 'worker_files',
+    timestamp: 1788002300000,
+    up: upWorkerFiles,
+    down: downWorkerFiles,
   },
 ];

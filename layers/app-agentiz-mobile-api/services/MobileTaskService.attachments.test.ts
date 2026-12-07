@@ -12,6 +12,7 @@ import { AgentProject } from '../../app-agentiz/models/AgentProject';
 import { AgentTask } from '../../app-agentiz/models/AgentTask';
 import { AgentTaskComment } from '../../app-agentiz/models/AgentTaskComment';
 import { MobileTaskService } from './MobileTaskService';
+import { attachmentDiskPath } from '../../app-agentiz/lib/taskAttachments';
 import { MobileInboxDismissal } from '../models/MobileInboxDismissal';
 
 const OWNER = 31;
@@ -83,7 +84,7 @@ describe('MobileTaskService attachments', () => {
     const created = await upload('note.txt', Buffer.from('hello'));
 
     const file = await MobileTaskService.attachmentFile(taskId, created.id, OWNER);
-    expect(fs.readFileSync(file.diskPath, 'utf8')).toBe('hello');
+    expect(fs.readFileSync(attachmentDiskPath(file), 'utf8')).toBe('hello');
     expect(file.fileName).toBe('note.txt');
   });
 
@@ -114,7 +115,7 @@ describe('MobileTaskService attachments', () => {
     const file = await MobileTaskService.attachmentFile(taskId, created.id, OWNER);
 
     expect(await MobileTaskService.removeAttachment(taskId, created.id, OWNER, actor)).toEqual({ deleted: true });
-    expect(fs.existsSync(file.diskPath)).toBe(false);
+    expect(fs.existsSync(attachmentDiskPath(file))).toBe(false);
     expect(await MobileTaskService.listAttachments(taskId, OWNER)).toHaveLength(0);
     const comments = await AgentTaskComment.findAll({ where: { taskId } });
     expect(comments.some((comment) => (comment.meta as any)?.kind === 'attachment.deleted')).toBe(true);

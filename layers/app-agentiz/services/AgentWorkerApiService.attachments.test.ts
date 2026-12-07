@@ -20,7 +20,7 @@ import { AgentRun } from '../models/AgentRun';
 import { AgentRunJob } from '../models/AgentRunJob';
 import { AgentTask } from '../models/AgentTask';
 import { AgentWorker } from '../models/AgentWorker';
-import { storeAttachment } from '../lib/taskAttachments';
+import { attachmentDiskPath, storeAttachment } from '../lib/taskAttachments';
 import { AgentWorkerApiService, WorkerApiError } from './AgentWorkerApiService';
 
 /**
@@ -82,7 +82,7 @@ describe('AgentWorkerApiService.issueAttachment', () => {
     const file = await AgentWorkerApiService.issueAttachment(job.id, attachmentId, leaseBody, auth);
     expect(file.fileName).toBe('фото.png');
     expect(file.mimeType).toBe('image/png');
-    expect(fs.readFileSync(file.diskPath, 'utf8')).toBe('png-bytes');
+    expect(fs.readFileSync(attachmentDiskPath(file), 'utf8')).toBe('png-bytes');
   });
 
   it('answers 404 for another task attachment', async () => {

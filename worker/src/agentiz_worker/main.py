@@ -39,6 +39,7 @@ from .agent_api import agent_api_env, agent_api_environment
 from .attachments import download_attachments
 from .changes import collect_changes
 from .harness_usage import USAGE_REPORT_INTERVAL_SEC, UsageReporter
+from .file_fetch import FileFetcher
 from .hooks import run_hook
 from .interactions import HumanInteractionBroker, install_acp_human_input
 from .live_events import LiveEventStream, SequenceCounter
@@ -324,7 +325,7 @@ class Client:
     def register(self) -> Any:
         return self.request("POST", "/register", {"schemaVersion": SCHEMA_VERSION, "instanceId": self.settings.instance_id,
             "version": worker_version(), "capabilities": {"executors": ["openhands-acp"], "workspaceModes": ["host", "docker"],
-                "workspaceGit": True, "jobKinds": ["pipeline", "workspace_commit_push", "workspace_reset"],
+                "workspaceGit": True, "jobKinds": ["pipeline", "workspace_commit_push", "workspace_reset"], "fileFetch": True,
                 "humanInput": {"modes": ["form"], "nativeRoundTrip": True, "durableResume": False}, "maxConcurrency": self.settings.slots}})[1]
 
     def claim(self) -> dict[str, Any] | None:
@@ -1134,6 +1135,10 @@ def main() -> None:
             reporter.report_once()
         else:
             reporter.start()
+    if not settings.once and os.environ.get("AGENTIZ_FILE_FETCH", "1") != "0":
+        # Files people open from the panel or the phone (file_fetch.py). In this process, not a
+        # slot: a slot is busy for the whole length of an agent's run.
+        FileFetcher(settings.api_url, settings.token).start()
     if settings.slots > 1:
         run_slots(settings)
         return

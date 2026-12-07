@@ -14,7 +14,16 @@ import {
   normalizeAnswerKinds,
   normalizeOptions,
 } from '../../services/ApprovalService';
-import { attachmentDiskPath, describeAttachment } from '../taskAttachments';
+import { describeAttachment } from '../taskAttachments';
+import {
+  WORKER_FILE_SOURCE,
+  attachWorkerFiles,
+  normalizeWorkerPath,
+  parseWorkerFiles,
+  runWorkspace,
+  sendAttachment,
+} from '../workerFiles';
+import { AttachmentError } from '../taskAttachments';
 
 /**
  * Requests to people — "спросить человека и пойти дальше" — on the Agent API.
@@ -39,7 +48,7 @@ class RequestApiError extends Error {
 }
 
 function sendError(res: Response, error: unknown) {
-  const status = error instanceof RequestApiError || error instanceof ApprovalError
+  const status = error instanceof RequestApiError || error instanceof ApprovalError || error instanceof AttachmentError
     ? error.status
     : (error as { status?: number }).status;
   return res.status(typeof status === 'number' ? status : 500).json({ error: error instanceof Error ? error.message : String(error) });
@@ -106,6 +115,10 @@ async function requestView(approval: AgentApprovalRequest) {
     status: approval.status === 'pending' ? 'open' : approval.status,
     requestedByRunId: approval.requestedByRunId,
     createdAt: approval.createdAt,
+    files: (await AgentTaskAttachment.findAll({
+      where: { taskId: approval.taskId, source: WORKER_FILE_SOURCE },
+      order: [['createdAt', 'ASC'], ['id', 'ASC']],
+    })).map(describeAttachment),
     answer: approval.status === 'approved' || approval.status === 'rejected'
       ? {
           decision: approval.status,
@@ -126,7 +139,9 @@ export function mountRequestRoutes(router: Router, limits: { take(run: AgentRun)
   /**
    * Ask people: `{question, category, title?, options?, answer?, askedBy?, priority?}`.
    * `options` = `[{key,label,hint?,recommended?}]`; `answer` = what may be attached:
-   * `["text","files","voice"]` (default `["text"]`). Answers 201 with the request.
+   * `["text","files","voice"]` (default `["text"]`); `files` = what people should *see* before
+   * answering — paths in the run's worker directory (`"shots/a.png"` or `{path, label}`), pulled
+   * from the worker when somebody opens them (lib/workerFiles.ts). Answers 201 with the request.
    */
   router.post('/requests', wrap(async (req, res) => {
     const { run, projectId } = scope(req);
@@ -139,6 +154,16 @@ export function mountRequestRoutes(router: Router, limits: { take(run: AgentRun)
     const answerKinds = normalizeAnswerKinds(body.answer ?? body.answerKinds) ?? ['text'];
     const askedBy = text(body.askedBy, 120) || await defaultAskedBy(run);
     const title = text(body.title, 250) || question.split('\n')[0].slice(0, 250);
+    // Checked before anything is written: a request whose pictures cannot be shown is worse than a
+    // 400 the agent can read and fix in the same turn.
+    const files = parseWorkerFiles(body.files);
+    if (files.length) {
+      const workspace = await runWorkspace(run);
+      if (!workspace) {
+        throw new RequestApiError(400, 'files: this run has no worker directory — only a `source: worker_workspace` run can name files');
+      }
+      files.forEach((file) => normalizeWorkerPath(file.path, workspace.path));
+    }
 
     const release = limits.take(run);
     let task: Record<string, unknown>;
@@ -169,6 +194,7 @@ export function mountRequestRoutes(router: Router, limits: { take(run: AgentRun)
       answerKinds,
       requestedByRunId: run.id,
     });
+    await attachWorkerFiles({ taskId, run, files, uploadedByName: askedBy });
     res.status(201).json(await requestView(approval));
   }));
 
@@ -203,6 +229,21 @@ export function mountRequestRoutes(router: Router, limits: { take(run: AgentRun)
     res.json(await requestView(approval));
   }));
 
+  /**
+   * Name files of the run's worker directory on a task of this project — a report's screenshots, a
+   * recording of what was built: `{files: ["shots/a.png", {path, label}]}`. Nothing is uploaded;
+   * people's clients pull each file from the worker when they open it. Answers the attachments.
+   */
+  router.post('/tasks/:taskId/files', wrap(async (req, res) => {
+    const { run, projectId } = scope(req);
+    const task = await AgentTask.findByPk(String(req.params.taskId));
+    if (!task || task.projectId !== projectId) throw new RequestApiError(404, 'Task not found');
+    const files = parseWorkerFiles((req.body ?? {}).files);
+    if (!files.length) throw new RequestApiError(400, 'files is required');
+    const rows = await attachWorkerFiles({ taskId: task.id, run, files, uploadedByName: await defaultAskedBy(run) });
+    res.status(201).json({ items: rows.map(describeAttachment) });
+  }));
+
   /** The bytes of one attachment of a task of this project (a file or voice note from an answer). */
   router.get('/tasks/:taskId/attachments/:attachmentId', wrap(async (req, res) => {
     const { projectId } = scope(req);
@@ -210,11 +251,7 @@ export function mountRequestRoutes(router: Router, limits: { take(run: AgentRun)
     if (!task || task.projectId !== projectId) throw new RequestApiError(404, 'Task not found');
     const attachment = await AgentTaskAttachment.findByPk(String(req.params.attachmentId));
     if (!attachment || attachment.taskId !== task.id) throw new RequestApiError(404, 'Attachment not found');
-    res.setHeader('Content-Type', attachment.mimeType || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(attachment.fileName)}`);
-    await new Promise<void>((resolve, reject) => {
-      res.sendFile(attachmentDiskPath(attachment), (error) => (error ? reject(error) : resolve()));
-    });
+    await sendAttachment(res, attachment, { disposition: 'attachment' });
   }));
 
   /**

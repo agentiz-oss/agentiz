@@ -1,10 +1,11 @@
-import fs from 'fs';
 import express, { type Router } from 'express';
 import { AgentWorkerApiService, WorkerApiError } from '../services/AgentWorkerApiService';
 import { AgentWorkerRegistryService, WorkerRegistryError } from '../services/AgentWorkerRegistryService';
 
 /** Public base path of the machine-facing Worker API. */
 import { workerApiJsonBody } from './workerApiBody';
+import { AttachmentError } from './taskAttachments';
+import { claimWorkerFetches, failWorkerFetch, receiveWorkerFile, sendAttachment } from './workerFiles';
 
 export { WORKER_API_BASE } from './workerApiBody';
 
@@ -69,6 +70,36 @@ export function createWorkerApiRouter(): Router {
     }
   });
 
+  // Files people asked to see that live on this worker (lib/workerFiles.ts). Outside any job lease:
+  // a person opening a screenshot must not wait for a free slot behind hours of agent work.
+  router.post('/file-fetches/claim', async (req, res) => {
+    try {
+      const worker = await AgentWorkerApiService.authorize(req.header('authorization') ?? '', req.ip ?? null);
+      res.json({ items: await claimWorkerFetches(worker.id) });
+    } catch (error) {
+      workerFileErrorResponse(res, error);
+    }
+  });
+
+  // The bytes, as a raw body (application/octet-stream) — never through a JSON parser.
+  router.put('/file-fetches/:id', async (req, res) => {
+    try {
+      const worker = await AgentWorkerApiService.authorize(req.header('authorization') ?? '', req.ip ?? null);
+      res.json(await receiveWorkerFile(worker.id, req.params.id, req));
+    } catch (error) {
+      workerFileErrorResponse(res, error);
+    }
+  });
+
+  router.post('/file-fetches/:id/fail', async (req, res) => {
+    try {
+      const worker = await AgentWorkerApiService.authorize(req.header('authorization') ?? '', req.ip ?? null);
+      res.json(await failWorkerFetch(worker.id, req.params.id, (req.body as { error?: unknown } | undefined)?.error));
+    } catch (error) {
+      workerFileErrorResponse(res, error);
+    }
+  });
+
   router.post('/claims', async (req, res) => {
     try {
       const claim = await AgentWorkerApiService.claim(req.body, req.header('authorization') ?? '', req.ip ?? null);
@@ -113,21 +144,20 @@ export function createWorkerApiRouter(): Router {
   // travels in the body like on every other job endpoint; the response is the raw file.
   router.post('/jobs/:jobId/attachments/:attachmentId', async (req, res) => {
     try {
-      const file = await AgentWorkerApiService.issueAttachment(
+      const attachment = await AgentWorkerApiService.issueAttachment(
         req.params.jobId,
         req.params.attachmentId,
         req.body,
         req.header('authorization') ?? '',
         req.ip ?? null,
       );
-      if (!fs.existsSync(file.diskPath)) {
-        res.status(404).json({ message: 'Attachment file is missing on disk' });
-        return;
-      }
-      res.setHeader('Content-Type', file.mimeType ?? 'application/octet-stream');
-      res.setHeader('Content-Length', String(file.sizeBytes));
-      res.setHeader('X-Attachment-Filename', encodeURIComponent(file.fileName));
-      fs.createReadStream(file.diskPath).pipe(res);
+      await sendAttachment(res, attachment, {
+        disposition: 'attachment',
+        extraHeaders: { 'X-Attachment-Filename': encodeURIComponent(attachment.fileName) },
+        // The worker reads 404 as "skip this file with a warning"; a file another worker could not
+        // hand over is exactly that, and must not fail the run that merely lists it.
+        unavailableStatus: 404,
+      });
     } catch (error) {
       workerErrorResponse(res, error);
     }
@@ -188,4 +218,12 @@ export function createWorkerApiRouter(): Router {
   });
 
   return router;
+}
+
+function workerFileErrorResponse(res: import('express').Response, error: unknown): void {
+  if (error instanceof AttachmentError) {
+    res.status(error.status).json({ message: error.message });
+    return;
+  }
+  workerErrorResponse(res, error);
 }

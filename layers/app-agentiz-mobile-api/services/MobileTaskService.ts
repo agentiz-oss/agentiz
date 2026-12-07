@@ -14,7 +14,6 @@ import { AgentTaskService } from '../../app-agentiz/services/AgentTaskService';
 import { normalizeRunOverride } from '../../app-agentiz/lib/harnessCatalog';
 import { buildRunOptions } from '../../app-agentiz/lib/runOptions';
 import {
-  attachmentDiskPath,
   deleteAttachment,
   listTaskAttachments,
   storeAttachment,
@@ -490,12 +489,7 @@ export class MobileTaskService {
     await this.ownedTask(taskId, ownerId);
     const attachment = await AgentTaskAttachment.findOne({ where: { id: attachmentId, taskId } });
     if (!attachment) throw new MobileAuthError(404, 'Attachment not found');
-    return {
-      diskPath: attachmentDiskPath(attachment),
-      fileName: attachment.fileName,
-      mimeType: attachment.mimeType,
-      sizeBytes: attachment.sizeBytes,
-    };
+    return attachment;
   }
 
   static async removeAttachment(

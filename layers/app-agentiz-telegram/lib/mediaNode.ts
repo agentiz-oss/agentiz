@@ -5,7 +5,8 @@ import type { ExternalRef, NodeContext, NodeDocumentation, NodeTypeDefinition, W
 import { trackDetachedWork } from '../../app-agentiz/lib/detachedWork';
 import { workflowEngine } from '../../app-agentiz/lib/workflow/engineBridge';
 import { AgentTask } from '../../app-agentiz/models/AgentTask';
-import { attachmentDiskPath, deleteAttachment, listTaskAttachments, MAX_ATTACHMENTS_PER_TASK, storeAttachment } from '../../app-agentiz/lib/taskAttachments';
+import { deleteAttachment, listTaskAttachments, MAX_ATTACHMENTS_PER_TASK, storeAttachment } from '../../app-agentiz/lib/taskAttachments';
+import { ensureAttachmentBytes } from '../../app-agentiz/lib/workerFiles';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
@@ -234,7 +235,7 @@ export async function analyze(
     const kind = mediaKindOf(source.fileName, source.mimeType)!;
     let media;
     try {
-      media = await extractMedia(attachmentDiskPath(source), kind, maxFrames);
+      media = await extractMedia(await ensureAttachmentBytes(source), kind, maxFrames);
     } catch (error) {
       ctx.logger.warn(`[agentiz.task.media] ${source.fileName}: ffmpeg — ${(error as Error).message}`);
       sections.push(`## Разбор «${source.fileName}»\n\nНе удалось разобрать файл: ${(error as Error).message.split('\n')[0]}`);

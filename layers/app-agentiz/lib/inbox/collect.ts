@@ -8,6 +8,7 @@ import { AgentRunInteraction } from '../../models/AgentRunInteraction';
 import { AgentRunJob } from '../../models/AgentRunJob';
 import { AgentStageExecution } from '../../models/AgentStageExecution';
 import { AgentTask } from '../../models/AgentTask';
+import { AgentTaskAttachment } from '../../models/AgentTaskAttachment';
 import { AgentWorker } from '../../models/AgentWorker';
 import { AgentWorkerHarness } from '../../models/AgentWorkerHarness';
 import { AgentWorkspaceProposal } from '../../models/AgentWorkspaceProposal';
@@ -18,6 +19,8 @@ import { AgentWorkspaceProposalService } from '../../services/AgentWorkspaceProp
 import { accessActorId, can, type AccessActor } from '../access/projectAccess';
 import { MIXED_HARNESS_KEY } from '../harness';
 import { harnessTitle } from '../harnessCatalog';
+import { describeAttachment } from '../taskAttachments';
+import { WORKER_FILE_SOURCE } from '../workerFiles';
 import {
   approvalItem,
   harnessAuthItem,
@@ -364,6 +367,7 @@ export async function collectInboxItems(scope: InboxScope): Promise<CollectedInb
     pipelineSpecId: pipelineSpecId ?? null,
   });
 
+  const requestFiles = await requestFilesByTask(approvals);
   const items = sortInboxItems([
     // First in the list and first here: while a machine is logged out, nothing of that harness
     // runs on it, so every other row is downstream of this one.
@@ -390,6 +394,7 @@ export async function collectInboxItems(scope: InboxScope): Promise<CollectedInb
         verdictReason: run?.verdictReason ?? null,
         branch: run?.branch ?? null,
         workflowName: workflowNames.get(item.id) ?? null,
+        requestFiles: requestFiles.get(item.taskId) ?? null,
       });
     }),
     ...held.map(({ diff, run }) => heldDiffItem(diff, run, contextOf(run.projectId, run.taskId, run.pipelineSpecId))),
@@ -522,6 +527,7 @@ export async function collectTaskInboxItems(
     ? (await latestRunPerTask([task.id])).get(task.id) ?? null
     : null;
 
+  const requestFiles = await requestFilesByTask(approvals);
   return sortInboxItems([
     // Same reason as on the run screen: this strip is what a person reads after launching from
     // the phone, and a queue that is not moving has to say so here rather than nowhere.
@@ -548,9 +554,31 @@ export async function collectTaskInboxItems(
         verdictReason: run?.verdictReason ?? null,
         branch: run?.branch ?? null,
         workflowName: workflowNames.get(item.id) ?? null,
+        requestFiles: requestFiles.get(item.taskId) ?? null,
       });
     })),
     ...held.filter(({ run }) => run.taskId === task.id)
       .map(({ diff, run }) => heldDiffItem(diff, run, context(run.pipelineSpecId))),
   ]);
+}
+
+/**
+ * Files an agent named on its request (`POST /requests` `files`, lib/workerFiles.ts), by carrier
+ * task — one query for the whole list. Only worker files: those are what the agent showed with its
+ * question, while an ordinary attachment of a task belongs to the task card, not to the question.
+ */
+async function requestFilesByTask(approvals: AgentApprovalRequest[]): Promise<Map<string, Array<Record<string, unknown>>>> {
+  const taskIds = [...new Set(approvals.filter((approval) => approval.requestedByRunId).map((approval) => approval.taskId))];
+  const byTask = new Map<string, Array<Record<string, unknown>>>();
+  if (!taskIds.length) return byTask;
+  const rows = await AgentTaskAttachment.findAll({
+    where: { taskId: { [Op.in]: taskIds }, source: WORKER_FILE_SOURCE },
+    order: [['createdAt', 'ASC'], ['id', 'ASC']],
+  });
+  for (const row of rows) {
+    const list = byTask.get(row.taskId) ?? [];
+    list.push({ ...describeAttachment(row), taskId: row.taskId });
+    byTask.set(row.taskId, list);
+  }
+  return byTask;
 }

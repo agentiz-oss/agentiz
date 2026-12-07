@@ -135,6 +135,12 @@ export interface InboxRequest {
   question: string | null;
   options: Array<{ key: string; label: string; hint?: string; recommended?: boolean }>;
   answerKinds: Array<'text' | 'files' | 'voice'>;
+  /**
+   * What the agent showed with its question — screenshots, recordings in its worker directory,
+   * pulled from the worker when opened (lib/workerFiles.ts). The attachment wire shape plus
+   * `taskId`; absent when the agent named none, so a request without files reads as before.
+   */
+  files?: Array<Record<string, unknown>>;
 }
 
 export interface InboxItem {
@@ -523,6 +529,8 @@ export function approvalItem(
     branch?: string | null;
     /** The name of the workflow that opened it — the group of an approval with no category. */
     workflowName?: string | null;
+    /** Files the agent named on its request (see `InboxRequest.files`). */
+    requestFiles?: Array<Record<string, unknown>> | null;
   },
 ): InboxItem {
   const linkCount = approval.links?.length ?? 0;
@@ -579,7 +587,7 @@ export function approvalItem(
  */
 function requestItem(
   approval: AgentApprovalRequest,
-  context: InboxContext,
+  context: InboxContext & { requestFiles?: Array<Record<string, unknown>> | null },
   groupLabel: string,
 ): InboxItem {
   const options = approval.options ?? [];
@@ -592,6 +600,7 @@ function requestItem(
       question: approval.question ?? approval.message ?? null,
       options,
       answerKinds: approval.answerKinds ?? ['text'],
+      ...(context.requestFiles?.length ? { files: context.requestFiles } : {}),
     },
     id: `approval:${approval.id}`,
     approvalId: approval.id,
@@ -601,6 +610,9 @@ function requestItem(
       approval.askedBy ? `спрашивает ${approval.askedBy}` : null,
       options.length ? `${options.length} ${plural(options.length, 'вариант', 'варианта', 'вариантов')}` : null,
       recommended ? `рекомендует «${recommended.label}»` : null,
+      context.requestFiles?.length
+        ? `${context.requestFiles.length} ${plural(context.requestFiles.length, 'файл', 'файла', 'файлов')}`
+        : null,
     ]),
     explain: options.length
       ? 'Агент ждёт вашего решения. Выберите вариант — можно добавить текст или файл; ответ уйдёт'

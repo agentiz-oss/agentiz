@@ -1,4 +1,3 @@
-import fs from 'fs';
 import type { AdminizerRouteMiddleware } from '@nodeknit/app-adminizer';
 import { AgentProject } from '../models/AgentProject';
 import { AgentTask } from '../models/AgentTask';
@@ -10,12 +9,12 @@ import { TaskSourceSyncService } from '../services/TaskSourceSyncService';
 import { describeTaskManagers, getTaskManagerAdapter } from '../lib/taskManager';
 import {
   AttachmentError,
-  attachmentDiskPath,
   deleteAttachment,
   describeAttachment,
   readBodyWithLimit,
   storeAttachment,
 } from './taskAttachments';
+import { sendAttachment } from './workerFiles';
 import { maskTaskSourceForUI, restoreMaskedTaskSourceSecrets } from './secrets';
 import { describeRunOverride, normalizeRunOverride } from './harnessCatalog';
 import { guardProject, requirePanelUser, panelActor, requestAccessCache } from './access/panelGuard';
@@ -48,7 +47,12 @@ function errorResponse(res: any, error: unknown) {
 
 /** True for content a browser may render inline off our origin. Everything else downloads. */
 function isInlineSafe(mimeType: string | null): boolean {
-  return !!mimeType && (/^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(mimeType) || mimeType === 'application/pdf');
+  return !!mimeType && (
+    /^image\/(png|jpeg|gif|webp|avif|bmp)$/.test(mimeType)
+    || /^video\/(mp4|webm|quicktime)$/.test(mimeType)
+    || /^audio\/(mpeg|mp4|ogg|wav|webm)$/.test(mimeType)
+    || mimeType === 'application/pdf'
+  );
 }
 
 /**
@@ -233,18 +237,12 @@ export const taskRoutes: AdminizerRouteMiddleware[] = [
           const attachment = await AgentTaskAttachment.findByPk(attachmentId);
           if (!attachment) return res.status(404).json({ message: 'Attachment not found' });
           if (!await guardTask(req, res, attachment.taskId, PROJECT_TOKENS.read)) return undefined;
-          const diskPath = attachmentDiskPath(attachment);
-          if (!fs.existsSync(diskPath)) return res.status(404).json({ message: 'Attachment file is missing on disk' });
-          // `inline=1` is how the UI shows thumbnails; anything not image/pdf still downloads.
+          // `inline=1` is how the UI shows thumbnails and plays a video; anything else downloads.
           const inline = str(req.query.inline) === '1' && isInlineSafe(attachment.mimeType);
-          res.setHeader('Content-Type', inline ? attachment.mimeType! : 'application/octet-stream');
-          res.setHeader('X-Content-Type-Options', 'nosniff');
-          res.setHeader('Content-Length', String(attachment.sizeBytes));
-          res.setHeader(
-            'Content-Disposition',
-            `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(attachment.fileName)}`,
-          );
-          fs.createReadStream(diskPath).pipe(res);
+          await sendAttachment(res, attachment, {
+            disposition: inline ? 'inline' : 'attachment',
+            contentType: inline ? attachment.mimeType : 'application/octet-stream',
+          });
           return undefined;
         }
 

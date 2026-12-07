@@ -1,8 +1,8 @@
-import fs from 'fs';
 import express, { type NextFunction, type Request, type Response, type Router } from 'express';
 import cors from 'cors';
 import type { Model, Sequelize } from 'sequelize';
 import { readBodyWithLimit } from '../../app-agentiz/lib/taskAttachments';
+import { sendAttachment } from '../../app-agentiz/lib/workerFiles';
 import {
   bearerToken,
   mobileTokenExpiresAt,
@@ -673,15 +673,10 @@ export function createMobileApiRouter(sequelize: Sequelize): Router {
   // measured in megabytes, and the client renders it straight into an image view.
   router.get('/tasks/:id/attachments/:attachmentId', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      const file = await MobileTaskService.attachmentFile(idOf(req), idOf(req, 'attachmentId'), ownerOf(req));
-      if (!fs.existsSync(file.diskPath)) {
-        return res.status(404).json({ message: 'Attachment file is missing on disk' });
-      }
-      res.setHeader('Content-Type', file.mimeType ?? 'application/octet-stream');
-      res.setHeader('Content-Length', String(file.sizeBytes));
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(file.fileName)}`);
-      fs.createReadStream(file.diskPath).pipe(res);
+      // A file still on a worker is pulled first (up to ~30 s, then 504 with a message); the answer
+      // honours Range, which iOS needs to play a video.
+      const attachment = await MobileTaskService.attachmentFile(idOf(req), idOf(req, 'attachmentId'), ownerOf(req));
+      await sendAttachment(res, attachment, { disposition: 'inline' });
       return undefined;
     } catch (error) {
       return errorResponse(res, error);

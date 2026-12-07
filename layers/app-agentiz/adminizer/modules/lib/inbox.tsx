@@ -6,6 +6,7 @@ import { Separator } from '@/components/ui/separator';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { ago, plural, queryParam, setQueryParam } from './format';
+import { MediaGallery, type MediaAttachment } from './media';
 import { EmptyState, Page, PageHeader } from './page';
 import { cn, toast } from './ui';
 
@@ -27,6 +28,8 @@ export interface InboxRequest {
   question: string | null;
   options: Array<{ key: string; label: string; hint?: string; recommended?: boolean }>;
   answerKinds: Array<'text' | 'files' | 'voice'>;
+  /** Screenshots and recordings the agent showed with its question (pulled from its worker). */
+  files?: Array<MediaAttachment & { taskId?: string }>;
 }
 
 export interface PanelInboxItem {
@@ -298,6 +301,7 @@ export function RequestAnswer({ item, onDone }: { item: PanelInboxItem; onDone: 
       {request.question && (
         <div className="whitespace-pre-wrap rounded border bg-muted/30 px-3 py-2 text-sm">{request.question}</div>
       )}
+      {request.files && request.files.length > 0 && <MediaGallery attachments={request.files} />}
       {request.options.length > 0 && (
         <div className="space-y-1.5">
           {request.options.map((entry) => (

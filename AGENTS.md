@@ -180,6 +180,17 @@
   `/tasks/:id/attachments` in `mobileApiRouter.ts`), also as a raw body — so a photo from a phone
   and a file from the panel are one thing to the snapshot and to the worker. Scope there is the
   task, like every mobile run endpoint: a foreign attachment id answers 404, never 403.
+- A task attachment may be a **file on a worker** (`AgentTaskAttachment.source = 'worker'`, long
+  form: [`docs/guides/worker-files.md`](docs/guides/worker-files.md)): an agent names paths in its
+  run's directory (`files` in `POST /requests`, `POST /tasks/:id/files` of the Agent API) and the
+  server pulls the bytes only when somebody opens one, caches them 48h, then deletes them and keeps
+  the row. The pull is a queue in the row (`fetchState`) served by a **thread** of the worker's main
+  process (`file_fetch.py`, `POST /file-fetches/claim`), never a job — a job waits for a slot behind
+  hours of agent work. Every reader of attachment bytes goes through `ensureAttachmentBytes` /
+  `sendAttachment` (`lib/workerFiles.ts`), never `attachmentDiskPath` directly — the latter reads
+  nothing for a file not pulled yet, and `sendAttachment` is also what answers `Range`, without
+  which iOS plays no video. The root is the job snapshot's workspace, never the agent's word, and
+  the path is checked on both sides (the worker resolves symlinks and refuses `.git`/`.env*`/`.ssh`).
 - A manual launch may overrule the pipeline in three ways, and all three live in one place —
   `AgentRun.executorOverride` (`AgentRunExecutorOverride`), normalized by `normalizeRunOverride` in
   `layers/app-agentiz/lib/harnessCatalog.ts` for every entry point (panel `runTask`, mobile
