@@ -152,6 +152,68 @@ export async function storeAttachment(input: {
   }
 }
 
+/**
+ * `storeAttachment` for a file already on disk — a Telegram video of up to 2 GB is never read into
+ * memory. The file is moved into the attachments root (a rename on the same volume, a copy + remove
+ * across volumes) and hashed while streamed. `maxBytes` defaults to the per-file ceiling of uploads;
+ * a caller with its own source limit (Telegram) passes that.
+ */
+export async function storeAttachmentFile(input: {
+  taskId: string;
+  fileName: unknown;
+  mimeType: string | null;
+  filePath: string;
+  maxBytes?: number;
+  uploadedById?: number | null;
+  uploadedByName?: string | null;
+}): Promise<AgentTaskAttachment> {
+  const maxBytes = input.maxBytes ?? MAX_ATTACHMENT_BYTES;
+  const { size } = await fs.promises.stat(input.filePath);
+  if (!size) throw new AttachmentError(400, 'File is empty');
+  if (size > maxBytes) {
+    throw new AttachmentError(413, `File is larger than the ${Math.floor(maxBytes / 1024 / 1024)}MB limit`);
+  }
+  const existing = await AgentTaskAttachment.count({ where: { taskId: input.taskId } });
+  if (existing >= MAX_ATTACHMENTS_PER_TASK) {
+    throw new AttachmentError(400, `Task already has ${MAX_ATTACHMENTS_PER_TASK} attachments`);
+  }
+
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(input.filePath)) hash.update(chunk as Buffer);
+
+  const id = randomUUID();
+  const fileName = sanitizeFileName(input.fileName);
+  const storagePath = path.join(input.taskId, `${id}${safeExtension(fileName)}`);
+  const finalPath = attachmentDiskPath({ storagePath });
+  await fs.promises.mkdir(path.dirname(finalPath), { recursive: true });
+  try {
+    await fs.promises.rename(input.filePath, finalPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+    const tempPath = `${finalPath}.tmp`;
+    await fs.promises.copyFile(input.filePath, tempPath);
+    await fs.promises.rename(tempPath, finalPath);
+    await fs.promises.rm(input.filePath, { force: true }).catch(() => {});
+  }
+
+  try {
+    return await AgentTaskAttachment.create({
+      id,
+      taskId: input.taskId,
+      fileName,
+      mimeType: input.mimeType,
+      sizeBytes: size,
+      sha256: hash.digest('hex'),
+      storagePath,
+      uploadedById: input.uploadedById ?? null,
+      uploadedByName: input.uploadedByName ?? null,
+    });
+  } catch (error) {
+    await fs.promises.rm(finalPath, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 /** Row first, then the file: a download racing the delete 404s cleanly instead of half-reading. */
 export async function deleteAttachment(attachment: AgentTaskAttachment): Promise<void> {
   const diskPath = attachmentDiskPath(attachment);

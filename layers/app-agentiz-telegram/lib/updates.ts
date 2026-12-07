@@ -1,15 +1,18 @@
-import { randomInt } from 'crypto';
+import { randomInt, randomUUID } from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { Op } from 'sequelize';
 import { AgentProject } from '../../app-agentiz/models/AgentProject';
 import { AgentTask } from '../../app-agentiz/models/AgentTask';
-import { MAX_ATTACHMENT_BYTES, storeAttachment } from '../../app-agentiz/lib/taskAttachments';
+import { storeAttachmentFile } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTaskComment } from '../../app-agentiz/models/AgentTaskComment';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { AgentTelegramBot } from '../models/AgentTelegramBot';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
 import { AgentTelegramLinkCode } from '../models/AgentTelegramLinkCode';
-import { appendMessage, authorOf, extractMessage } from './batches';
+import { appendMessage, authorOf, extractMessage, telegramFilesRoot } from './batches';
 import { api, BOT_ROW_ID, botRow } from './bot';
+import { TELEGRAM_FILE_MAX_BYTES } from './telegramApi';
 import { emitAgentizEvent } from '../../app-agentiz/lib/workflow/events';
 import { AGENTIZ_TELEGRAM_QUESTION, type AgentizTelegramQuestionPayload } from './events';
 
@@ -281,16 +284,23 @@ async function answer(thread: AgentTelegramThread, message: Record<string, any>)
     try {
       const client = await api();
       if (client) {
-        const content = await client.download(extracted.media.fileId, MAX_ATTACHMENT_BYTES);
-        const stored = await storeAttachment({
-          taskId: task.id,
-          fileName: extracted.media.fileName ?? `${extracted.media.kind}-${extracted.messageId}`,
-          mimeType: extracted.media.mimeType,
-          content,
-          uploadedById: null,
-          uploadedByName: author,
-        });
-        files.push(stored.fileName);
+        // Staged beside the batch files (same volume), then moved into the task — never in memory.
+        const staged = path.join(telegramFilesRoot(), 'replies', `${randomUUID()}.tmp`);
+        try {
+          await client.downloadTo(extracted.media.fileId, staged, TELEGRAM_FILE_MAX_BYTES);
+          const stored = await storeAttachmentFile({
+            taskId: task.id,
+            fileName: extracted.media.fileName ?? `${extracted.media.kind}-${extracted.messageId}`,
+            mimeType: extracted.media.mimeType,
+            filePath: staged,
+            maxBytes: TELEGRAM_FILE_MAX_BYTES,
+            uploadedById: null,
+            uploadedByName: author,
+          });
+          files.push(stored.fileName);
+        } finally {
+          await fs.promises.rm(staged, { force: true }).catch(() => {});
+        }
       }
     } catch (error) {
       files.push(`(файл не скачан: ${(error as Error).message})`);

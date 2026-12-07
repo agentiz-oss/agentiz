@@ -2,12 +2,13 @@ import fs from 'fs';
 import path from 'path';
 import type { NodeContext, NodeDocumentation, NodeResult, NodeTypeDefinition, TriggerBindingContext } from '@nodeknit/app-workflow';
 import { trackDetachedWork } from '../../app-agentiz/lib/detachedWork';
-import { storeAttachment } from '../../app-agentiz/lib/taskAttachments';
+import { storeAttachmentFile } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTaskService } from '../../app-agentiz/services/AgentTaskService';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { batchFileDiskPath, batchText, batchTitle, claimWindow, DEFAULT_WINDOW_MINUTES, releaseWindow, telegramFilesRoot } from './batches';
 import { api } from './bot';
+import { TELEGRAM_FILE_MAX_BYTES } from './telegramApi';
 import { AGENTIZ_TELEGRAM_BATCH, AGENTIZ_TELEGRAM_QUESTION, type AgentizTelegramBatchPayload, type AgentizTelegramQuestionPayload } from './events';
 import { telegramSendNode } from './sendNode';
 import { telegramAskNode } from './askNode';
@@ -236,12 +237,13 @@ export const telegramTaskNode: NodeTypeDefinition = {
       for (const file of batch.files ?? []) {
         if (!file.storagePath) continue;
         try {
-          const content = await fs.promises.readFile(batchFileDiskPath(file.storagePath));
-          await storeAttachment({
+          // Moved, not read: a video from a local Bot API may be up to 2 GB.
+          await storeAttachmentFile({
             taskId,
             fileName: file.fileName,
             mimeType: file.mimeType,
-            content,
+            filePath: batchFileDiskPath(file.storagePath),
+            maxBytes: TELEGRAM_FILE_MAX_BYTES,
             uploadedById: null,
             uploadedByName: 'telegram',
           });

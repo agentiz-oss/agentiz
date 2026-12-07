@@ -8,9 +8,25 @@
  * too big").
  */
 
+import fs from 'fs';
+import path from 'path';
+import { Readable, Transform } from 'stream';
+import { pipeline } from 'stream/promises';
+
 const API_BASE = process.env.AGENTIZ_TELEGRAM_API_BASE?.replace(/\/+$/, '') || 'https://api.telegram.org';
 const CALL_TIMEOUT_MS = 15_000;
-const DOWNLOAD_TIMEOUT_MS = 120_000;
+/** A 2 GB video over HTTP takes a while; reading a local server's file from disk needs no timeout. */
+const DOWNLOAD_TIMEOUT_MS = Number(process.env.AGENTIZ_TELEGRAM_DOWNLOAD_TIMEOUT_MS) || 15 * 60_000;
+
+/**
+ * Ceiling for one file taken from Telegram. The cloud Bot API refuses anything over 20 MB in
+ * `getFile` itself; a local `telegram-bot-api --local` serves up to 2000 MB. The file is streamed
+ * to disk, never held in memory, so the ceiling is about disk, not RAM.
+ */
+export const TELEGRAM_FILE_MAX_BYTES = Math.max(
+  1024 * 1024,
+  Number(process.env.AGENTIZ_TELEGRAM_FILE_MAX_BYTES) || 2000 * 1024 * 1024,
+);
 
 export class TelegramApiError extends Error {
   constructor(message: string, readonly code: number | null = null) {
@@ -111,15 +127,36 @@ export class TelegramApi {
   }
 
   /**
-   * Bytes of one file. The Bot API serves files up to 20 MB; above that `getFile` itself refuses
-   * ("file is too big") and that refusal is what the caller records.
+   * One file written to `destPath`, streamed — never whole in memory. Returns its size.
+   *
+   * The cloud Bot API answers `getFile` with a relative path served under `/file/bot<token>/`, up
+   * to 20 MB (above that `getFile` itself refuses, "file is too big"). A local server started with
+   * `--local` answers with an absolute path on its own disk instead; that directory is mounted into
+   * this container at the same path, so the file is copied from disk and then removed there — the
+   * server would otherwise keep every file forever.
    */
-  async download(fileId: string, maxBytes: number): Promise<Buffer> {
+  async downloadTo(fileId: string, destPath: string, maxBytes: number): Promise<number> {
     const file = await this.call<{ file_path?: string; file_size?: number }>('getFile', { file_id: fileId });
     if (!file.file_path) throw new TelegramApiError('getFile: Telegram не отдал путь к файлу');
-    if (file.file_size && file.file_size > maxBytes) {
-      throw new TelegramApiError(`файл ${Math.ceil(file.file_size / 1024 / 1024)} МБ больше лимита ${Math.floor(maxBytes / 1024 / 1024)} МБ`);
+    const tooBig = (size: number) => new TelegramApiError(
+      `файл ${Math.ceil(size / 1024 / 1024)} МБ больше лимита ${Math.floor(maxBytes / 1024 / 1024)} МБ`,
+    );
+    if (file.file_size && file.file_size > maxBytes) throw tooBig(file.file_size);
+    await fs.promises.mkdir(path.dirname(destPath), { recursive: true });
+
+    if (path.isAbsolute(file.file_path)) {
+      let size: number;
+      try {
+        size = (await fs.promises.stat(file.file_path)).size;
+      } catch (error) {
+        throw new TelegramApiError(`download: файл локального Bot API не виден (${redactToken((error as Error).message, this.token)}) — том сервера не смонтирован в agentiz?`);
+      }
+      if (size > maxBytes) throw tooBig(size);
+      await fs.promises.copyFile(file.file_path, destPath);
+      await fs.promises.rm(file.file_path, { force: true }).catch(() => {});
+      return size;
     }
+
     let response: Response;
     try {
       response = await fetch(`${API_BASE}/file/bot${this.token}/${file.file_path}`, {
@@ -128,11 +165,21 @@ export class TelegramApi {
     } catch (error) {
       throw new TelegramApiError(`download: ${redactToken((error as Error).message, this.token)}`);
     }
-    if (!response.ok) throw new TelegramApiError(`download: HTTP ${response.status}`, response.status);
-    const buffer = Buffer.from(await response.arrayBuffer());
-    if (buffer.length > maxBytes) {
-      throw new TelegramApiError(`файл ${Math.ceil(buffer.length / 1024 / 1024)} МБ больше лимита`);
+    if (!response.ok || !response.body) throw new TelegramApiError(`download: HTTP ${response.status}`, response.status);
+    let total = 0;
+    const limit = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        total += chunk.length;
+        callback(total > maxBytes ? tooBig(total) : null, chunk);
+      },
+    });
+    try {
+      await pipeline(Readable.fromWeb(response.body as any), limit, fs.createWriteStream(destPath));
+    } catch (error) {
+      await fs.promises.rm(destPath, { force: true }).catch(() => {});
+      if (error instanceof TelegramApiError) throw error;
+      throw new TelegramApiError(`download: ${redactToken((error as Error).message, this.token)}`);
     }
-    return buffer;
+    return total;
   }
 }

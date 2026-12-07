@@ -13,7 +13,7 @@ import type { NodeContext } from '@nodeknit/app-workflow';
 import * as agentizModels from '../app-agentiz/models';
 import { AgentProject } from '../app-agentiz/models/AgentProject';
 import { AgentTask } from '../app-agentiz/models/AgentTask';
-import { listTaskAttachments } from '../app-agentiz/lib/taskAttachments';
+import { attachmentDiskPath, listTaskAttachments } from '../app-agentiz/lib/taskAttachments';
 import { forgetWorkflowEvents, useWorkflowEvents } from '../app-agentiz/lib/workflow/events';
 import { AgentMediaSettings, AgentTelegramBatch, AgentTelegramBot, AgentTelegramChat, AgentTelegramLinkCode, AgentTelegramThread } from './models';
 import { AgentTaskComment } from '../app-agentiz/models/AgentTaskComment';
@@ -181,6 +181,33 @@ describe('telegram bot', () => {
     const second = await run() as { msg: { payload: any } };
     expect(second.msg.payload.taskId).toBe(taskId);
     expect(await AgentTask.count()).toBe(1);
+  });
+
+  it('local Bot API: getFile answers an absolute path — the file is copied from disk, over 25 MB, and removed there', async () => {
+    await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'supergroup', linkedBy: null, isActive: true, lastMessageAt: null });
+    const serverFile = path.join(tmp, 'bot-api', 'videos', 'big.mp4');
+    fs.mkdirSync(path.dirname(serverFile), { recursive: true });
+    const size = 30 * 1024 * 1024;
+    fs.writeFileSync(serverFile, Buffer.alloc(size, 7));
+    const base = telegram.fetchMock.getMockImplementation()!;
+    telegram.fetchMock.mockImplementation(async (url: string, init?: { body?: unknown }) => {
+      if (String(url).endsWith('/getFile')) return Response.json({ ok: true, result: { file_path: serverFile, file_size: size } });
+      if (String(url).includes('/file/bot')) throw new Error('a local server file must not be fetched over HTTP');
+      return base(url, init);
+    });
+
+    await handleUpdate(message({ caption: 'большое видео', video: { file_id: 'big1', file_unique_id: 'ub', file_size: size, mime_type: 'video/mp4' } }));
+    await closeDueBatches(new Date(Date.now() + 6 * 60_000));
+    const batch = (await AgentTelegramBatch.findOne())!;
+    expect(batch.files![0].error).toBeUndefined();
+    expect(batch.files![0].size).toBe(size);
+    expect(fs.existsSync(serverFile)).toBe(false);
+
+    const result = await telegramTaskNode.executor!.execute(context({}, emitted[0].payload)) as { msg: { payload: any } };
+    const files = await listTaskAttachments(result.msg.payload.taskId);
+    expect(files).toHaveLength(1);
+    expect(files[0].sizeBytes).toBe(size);
+    expect(fs.statSync(attachmentDiskPath(files[0])).size).toBe(size);
   });
 
   it('a message after the window opens a new batch', async () => {

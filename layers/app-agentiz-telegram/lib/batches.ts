@@ -2,11 +2,12 @@ import fs from 'fs';
 import path from 'path';
 import { Op } from 'sequelize';
 import { emitAgentizEvent } from '../../app-agentiz/lib/workflow/events';
-import { MAX_ATTACHMENT_BYTES, sanitizeFileName } from '../../app-agentiz/lib/taskAttachments';
+import { sanitizeFileName } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import type { TelegramBatchFile, TelegramBatchMessage, TelegramMediaRef } from '../models/AgentTelegramBatch';
 import { AgentTelegramChat } from '../models/AgentTelegramChat';
 import { api } from './bot';
+import { TELEGRAM_FILE_MAX_BYTES } from './telegramApi';
 import { AGENTIZ_TELEGRAM_BATCH, type AgentizTelegramBatchPayload } from './events';
 
 /**
@@ -273,8 +274,8 @@ export function batchPayload(batch: AgentTelegramBatch, chatTitle: string | null
 }
 
 /**
- * Downloads every file of the batch to its own directory. A file that cannot be had (over 20 MB is
- * the Bot API's ceiling) is recorded with its reason and named in the text — the batch still closes.
+ * Downloads every file of the batch to its own directory. A file that cannot be had (over 20 MB on
+ * the cloud Bot API, over `TELEGRAM_FILE_MAX_BYTES` on a local one) is recorded with its reason and named in the text — the batch still closes.
  */
 async function downloadFiles(batch: AgentTelegramBatch): Promise<TelegramBatchFile[]> {
   const client = await api();
@@ -289,13 +290,11 @@ async function downloadFiles(batch: AgentTelegramBatch): Promise<TelegramBatchFi
       continue;
     }
     try {
-      const content = await client.download(media.fileId, MAX_ATTACHMENT_BYTES);
       const storagePath = path.join(batch.id, `${message.messageId}-${fileName}`);
       const diskPath = batchFileDiskPath(storagePath);
-      await fs.promises.mkdir(path.dirname(diskPath), { recursive: true });
-      await fs.promises.writeFile(`${diskPath}.tmp`, content);
+      const size = await client.downloadTo(media.fileId, `${diskPath}.tmp`, TELEGRAM_FILE_MAX_BYTES);
       await fs.promises.rename(`${diskPath}.tmp`, diskPath);
-      files.push({ ...base, size: content.length, storagePath });
+      files.push({ ...base, size, storagePath });
     } catch (error) {
       files.push({ ...base, error: (error as Error).message });
     }
