@@ -22,9 +22,18 @@ import { cn, toast } from './ui';
  * ten kinds — an agent's question — and nothing else.
  */
 
+export interface InboxRequest {
+  askedBy: string | null;
+  question: string | null;
+  options: Array<{ key: string; label: string; hint?: string; recommended?: boolean }>;
+  answerKinds: Array<'text' | 'files' | 'voice'>;
+}
+
 export interface PanelInboxItem {
   id: string;
   kind: string;
+  group: { key: string; label: string };
+  request: InboxRequest | null;
   activityType: string;
   badge: string;
   headline: string;
@@ -53,6 +62,7 @@ export interface PanelInbox {
   items: PanelInboxItem[];
   actionableCount: number;
   reminderCount: number;
+  groups: Array<{ key: string; label: string; count: number; blocking: number }>;
   workerAlerts: { needLogin: number; offline: number };
 }
 
@@ -124,7 +134,8 @@ function InboxRow({ item, selected, onSelect }: {
         <span className={cn('mt-1.5 size-2 shrink-0 rounded-full', item.blocking ? 'bg-warning' : 'bg-muted-foreground/40')} />
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-            <span>{item.badge}</span>
+            <span>{item.request ? item.group.label : item.badge}</span>
+            {item.request?.askedBy && <span>· {item.request.askedBy}</span>}
             {!item.blocking && <span>· напоминание</span>}
           </span>
           <span className="mt-0.5 block truncate text-sm font-medium">{item.headline}</span>
@@ -217,12 +228,131 @@ export function InboxDecision({ item, onDone }: { item: PanelInboxItem; onDone: 
   );
 }
 
+/** One file as a raw body to the task's attachments (see `taskRoutes.ts`); answers its id. */
+async function uploadToTask(taskId: string, file: File): Promise<string> {
+  const response = await axios.post(
+    `${PREFIX}/agentiz-tasks/attachments?taskId=${encodeURIComponent(taskId)}&fileName=${encodeURIComponent(file.name)}`,
+    file,
+    { headers: { 'Content-Type': file.type || 'application/octet-stream' } },
+  );
+  return String(response.data?.data?.id ?? '');
+}
+
+/**
+ * The answer form of an agent's request: who asks, the question, the options as a choice, and
+ * whatever `answerKinds` allows — text, files, a voice note (an audio file; the server turns it
+ * into text for the agent). One submit sends everything; files go up first, onto the request's
+ * task, and are named in the decision.
+ */
+export function RequestAnswer({ item, onDone }: { item: PanelInboxItem; onDone: () => void }) {
+  const request = item.request!;
+  const recommended = request.options.find((option) => option.recommended)?.key ?? null;
+  const [option, setOption] = React.useState<string | null>(recommended);
+  const [comment, setComment] = React.useState('');
+  const [files, setFiles] = React.useState<File[]>([]);
+  const [busy, setBusy] = React.useState(false);
+  const allowsFiles = request.answerKinds.includes('files') || request.answerKinds.includes('voice');
+  const accept = request.answerKinds.includes('files') ? undefined : 'audio/*';
+
+  const submit = async (decision: 'approved' | 'rejected') => {
+    if (decision === 'rejected' && !comment.trim() && files.length === 0) {
+      toast.error('Напишите причину отказа — агент получит этот текст.');
+      return;
+    }
+    if (decision === 'approved' && request.options.length > 0 && !option) {
+      toast.error('Выберите вариант ответа.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const attachmentIds: string[] = [];
+      if (files.length && !item.taskId) throw new Error('У заявки нет задачи — файлы приложить некуда');
+      for (const file of files) attachmentIds.push(await uploadToTask(item.taskId!, file));
+      await axios.post(`${PREFIX}/agentiz-tasks`, {
+        _method: 'decideApproval',
+        approvalId: item.approvalId,
+        decision,
+        comment: comment.trim() || null,
+        option: decision === 'approved' ? option : null,
+        attachmentIds,
+      });
+      toast.success(decision === 'approved' ? 'Ответ отправлен' : 'Отклонено');
+      setComment('');
+      setFiles([]);
+      onDone();
+    } catch (error: any) {
+      toast.error(error?.response?.data?.message ?? error?.message ?? 'Не получилось');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      {request.question && (
+        <div className="whitespace-pre-wrap rounded border bg-muted/30 px-3 py-2 text-sm">{request.question}</div>
+      )}
+      {request.options.length > 0 && (
+        <div className="space-y-1.5">
+          {request.options.map((entry) => (
+            <button
+              key={entry.key}
+              type="button"
+              onClick={() => setOption(entry.key)}
+              className={cn(
+                'flex w-full flex-col items-start rounded border px-3 py-2 text-left text-sm hover:bg-accent/50',
+                option === entry.key && 'border-primary bg-accent',
+              )}
+            >
+              <span className="font-medium">
+                {entry.label}
+                {entry.recommended && <span className="ml-2 text-xs font-normal text-muted-foreground">рекомендует агент</span>}
+              </span>
+              {entry.hint && <span className="text-xs text-muted-foreground">{entry.hint}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+      <Textarea
+        value={comment}
+        onChange={(event: any) => setComment(event.target.value)}
+        placeholder={request.options.length ? 'Комментарий к ответу (необязательно)' : 'Ваш ответ'}
+        rows={3}
+      />
+      {allowsFiles && (
+        <div className="space-y-1 text-xs text-muted-foreground">
+          <input
+            type="file"
+            multiple
+            accept={accept}
+            onChange={(event: any) => setFiles(Array.from(event.target.files ?? []))}
+          />
+          <p>
+            {request.answerKinds.includes('voice') ? 'Голос — аудиофайлом: он будет расшифрован в текст ответа. ' : ''}
+            {files.length ? `Выбрано: ${files.map((file) => file.name).join(', ')}` : ''}
+          </p>
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" disabled={busy} onClick={() => submit('approved')}>Ответить</Button>
+        <Button size="sm" variant="destructive" disabled={busy} onClick={() => submit('rejected')}>Отклонить…</Button>
+        {item.href && (
+          <Button asChild size="sm" variant="outline"><a href={item.href}>Задача</a></Button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function InboxDetail({ item, onDone }: { item: PanelInboxItem; onDone: () => void }) {
   return (
     <Card>
       <CardHeader>
         <div className="flex items-center justify-between gap-2">
-          <CardTitle className="text-sm">{item.badge}</CardTitle>
+          <CardTitle className="text-sm">
+            {item.request ? item.group.label : item.badge}
+            {item.request?.askedBy && <span className="font-normal text-muted-foreground"> · спрашивает {item.request.askedBy}</span>}
+          </CardTitle>
           <span className="text-xs text-muted-foreground">{ago(item.waitingSince)}</span>
         </div>
       </CardHeader>
@@ -235,7 +365,7 @@ function InboxDetail({ item, onDone }: { item: PanelInboxItem; onDone: () => voi
           <p className="rounded border bg-muted/40 px-2 py-1 font-mono text-[11px] text-muted-foreground">{item.facts}</p>
         )}
 
-        <InboxDecision item={item} onDone={onDone} />
+        {item.request ? <RequestAnswer item={item} onDone={onDone} /> : <InboxDecision item={item} onDone={onDone} />}
 
         {item.notify && (
           <>
@@ -254,6 +384,7 @@ export function InboxScreen({ initial }: { initial: PanelInbox }) {
   const [inbox, setInbox] = React.useState<PanelInbox>(initial);
   const [view, setView] = React.useState(queryParam('view') ?? 'all');
   const [selectedId, setSelectedId] = React.useState<string | null>(queryParam('item'));
+  const [group, setGroup] = React.useState<string | null>(queryParam('group'));
 
   const reload = React.useCallback(async () => {
     // A row leaves this list because its entity closed, never because time passed, so the only
@@ -263,7 +394,9 @@ export function InboxScreen({ initial }: { initial: PanelInbox }) {
   }, []);
 
   const keeps = (VIEWS.find((entry) => entry.value === view) ?? VIEWS[0]).keeps;
-  const shown = inbox.items.filter(keeps);
+  const shown = inbox.items.filter((item) => keeps(item) && (!group || item.group.key === group));
+  const chips = inbox.groups ?? [];
+  const pickGroup = (key: string | null) => { setGroup(key); setQueryParam('group', key); };
   const selected = shown.find((item) => item.id === selectedId) ?? shown[0] ?? null;
 
   // Grouped by project, because "что меня ждёт" across five projects is otherwise one flat wall.
@@ -303,6 +436,24 @@ export function InboxScreen({ initial }: { initial: PanelInbox }) {
           </Tabs>
         }
       />
+
+      {chips.length > 1 && (
+        <div className="mb-4 flex flex-wrap gap-2">
+          <Button size="sm" variant={group ? 'outline' : 'default'} onClick={() => pickGroup(null)}>
+            Все <span className="ml-1.5 opacity-70">{inbox.items.length}</span>
+          </Button>
+          {chips.map((chip) => (
+            <Button
+              key={chip.key}
+              size="sm"
+              variant={group === chip.key ? 'default' : 'outline'}
+              onClick={() => pickGroup(group === chip.key ? null : chip.key)}
+            >
+              {chip.label} <span className="ml-1.5 opacity-70">{chip.count}</span>
+            </Button>
+          ))}
+        </div>
+      )}
 
       {shown.length === 0 ? (
         <EmptyState

@@ -9,6 +9,7 @@ import type { AgentTaskStatus } from '../../types/agentiz';
 import { verifyRunToken } from './runToken';
 import { agentApiLevel } from './level';
 import { mountDirectorRoutes } from './directorRoutes';
+import { mountRequestRoutes } from './requestRoutes';
 
 /**
  * Agent API — what an agent inside a running pipeline may do to its own project.
@@ -236,6 +237,7 @@ export function createAgentApiRouter(): Router {
         description: typeof body.description === 'string' ? body.description : undefined,
         tags: tagList(body.tags, 'tags'),
         priority: typeof body.priority === 'string' ? body.priority : undefined,
+        createdBy: 'agent',
       }, actorFor(run));
       res.status(201).json(task);
     } catch (error) {
@@ -369,6 +371,19 @@ export function createAgentApiRouter(): Router {
     await noteVariable(run, `Запущено действие «${key}» (процесс ${result.specId}, запуск ${result.workflowRunId})`);
     res.status(202).json(result);
   }));
+
+  // A request to people is a task too, so it spends the same per-run budget as POST /tasks.
+  mountRequestRoutes(router, {
+    take(run) {
+      const counter = createdCounter();
+      const created = counter.get(run.id) ?? 0;
+      if (created >= MAX_TASKS_PER_RUN) {
+        throw new AgentApiError(429, `This run already created ${created} tasks (limit ${MAX_TASKS_PER_RUN}); finish and let the next run continue`);
+      }
+      counter.set(run.id, created + 1);
+      return () => counter.set(run.id, created);
+    },
+  });
 
   mountDirectorRoutes(router);
 

@@ -14,6 +14,20 @@ export interface AgentApprovalLink {
 }
 
 /**
+ * One answer a person can pick with a tap. `key` is what the asker gets back; `label` is what the
+ * person reads; `recommended` marks the asker's own suggestion (one at most is meaningful).
+ */
+export interface AgentApprovalOption {
+  key: string;
+  label: string;
+  hint?: string;
+  recommended?: boolean;
+}
+
+/** What a person may attach to an answer, beyond picking an option. */
+export type AgentApprovalAnswerKind = 'text' | 'files' | 'voice';
+
+/**
  * "Человек должен решить" as a row that outlives everything around it.
  *
  * Agentiz already had a way to ask a person something — `AgentRunInteraction` — and it is the
@@ -108,6 +122,43 @@ export class AgentApprovalRequest extends Model<
   /** Why it was rejected — this text is what goes back to the agent as the next instruction. */
   @Column({ type: DataType.TEXT, allowNull: true })
   declare decisionComment: CreationOptional<string | null>;
+
+  // --- A structured request (all nullable: an unstructured approval reads exactly as before) ---
+
+  /**
+   * The group a person sees it under — «Решения совета», «Действия владельца». The inbox's badges
+   * count by this; NULL falls back to the name of the workflow that opened it.
+   */
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare category: CreationOptional<string | null>;
+
+  /** Who is asking, in words: «Директор», «Юрист (A26)». */
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare askedBy: CreationOptional<string | null>;
+
+  /** The question itself, markdown. NULL ⇒ `message` is all there is. */
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare question: CreationOptional<string | null>;
+
+  /** Answers to pick from. NULL/empty ⇒ the old two buttons, «Принять» / «Отклонить». */
+  @Column({ type: DataType.JSONB, allowNull: true })
+  declare options: CreationOptional<AgentApprovalOption[] | null>;
+
+  /** What may be attached to the answer. NULL ⇒ text only (the reject reason, as before). */
+  @Column({ type: DataType.JSONB, allowNull: true })
+  declare answerKinds: CreationOptional<AgentApprovalAnswerKind[] | null>;
+
+  /** The run that asked through the Agent API, when an agent asked directly (no graph). */
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare requestedByRunId: CreationOptional<string | null>;
+
+  /** The picked option's key. */
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare answerOption: CreationOptional<string | null>;
+
+  /** `AgentTaskAttachment` ids sent with the answer — they live on the request's task. */
+  @Column({ type: DataType.JSONB, allowNull: true })
+  declare answerAttachmentIds: CreationOptional<string[] | null>;
 
   @Column({ type: DataType.DATE, allowNull: false, defaultValue: DataType.NOW })
   declare createdAt: CreationOptional<Date>;

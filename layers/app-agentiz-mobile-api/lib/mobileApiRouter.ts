@@ -582,7 +582,11 @@ export function createMobileApiRouter(sequelize: Sequelize): Router {
   router.post('/approvals/:id/approve', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const comment = req.body?.comment === undefined ? null : String(req.body.comment);
-      res.json({ data: await MobileApprovalService.decide(idOf(req), ownerOf(req), 'approved', comment) });
+      // A structured request: the picked option and files uploaded beforehand to the request's
+      // task (`POST /tasks/:id/attachments`). Both optional — an older build sends neither.
+      const option = req.body?.option ? String(req.body.option) : null;
+      const attachmentIds = Array.isArray(req.body?.attachmentIds) ? req.body.attachmentIds.map(String) : null;
+      res.json({ data: await MobileApprovalService.decide(idOf(req), ownerOf(req), 'approved', comment, { option, attachmentIds }) });
     } catch (error) {
       errorResponse(res, error);
     }
@@ -592,7 +596,8 @@ export function createMobileApiRouter(sequelize: Sequelize): Router {
   router.post('/approvals/:id/reject', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const comment = req.body?.comment === undefined ? '' : String(req.body.comment);
-      res.json({ data: await MobileApprovalService.decide(idOf(req), ownerOf(req), 'rejected', comment) });
+      const attachmentIds = Array.isArray(req.body?.attachmentIds) ? req.body.attachmentIds.map(String) : null;
+      res.json({ data: await MobileApprovalService.decide(idOf(req), ownerOf(req), 'rejected', comment, { attachmentIds }) });
     } catch (error) {
       errorResponse(res, error);
     }

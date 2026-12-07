@@ -2,6 +2,11 @@
   {
     "kind": "harness_auth",
     "activityType": "harness.auth_required",
+    "group": {
+      "key": "harness_auth",
+      "label": "Нужен вход"
+    },
+    "request": null,
     "badge": "нужен вход",
     "dismissible": false,
     "dismissedAt": null,
@@ -42,6 +47,11 @@
   {
     "kind": "question",
     "activityType": "interaction.created",
+    "group": {
+      "key": "question",
+      "label": "Вопрос"
+    },
+    "request": null,
     "badge": "вопрос",
     "dismissible": false,
     "dismissedAt": null,
@@ -82,6 +92,11 @@
   {
     "kind": "review",
     "activityType": "proposal.waiting_review",
+    "group": {
+      "key": "review",
+      "label": "Ревью"
+    },
+    "request": null,
     "badge": "ревью",
     "dismissible": false,
     "dismissedAt": null,
@@ -127,6 +142,11 @@
   {
     "kind": "approval",
     "activityType": "approval.requested",
+    "group": {
+      "key": "approval:Решения",
+      "label": "Решения"
+    },
+    "request": null,
     "badge": "решение",
     "dismissible": false,
     "dismissedAt": null,

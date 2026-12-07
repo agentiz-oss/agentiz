@@ -231,6 +231,20 @@ const DEFS: ActivityTypeDef[] = [
     badge: 'воркфлоу',
   },
   {
+    /**
+     * One summary instead of a card per event: the routine events of tasks a machine made (an
+     * agent through the Agent API, a workflow node) go to the feed only, and once an hour this
+     * says how many there were (`lib/notifications/machineTasks.ts`). `silent` — a card without a
+     * sound: it is a report, not a request, and it would otherwise ring every hour of the night.
+     */
+    type: 'digest.machine_tasks',
+    kind: 'info',
+    defaults: { push: 'silent', dashboard: 'on' },
+    androidChannel: ANDROID_CHANNEL_RESULTS,
+    label: 'Сводка за час по задачам агентов',
+    badge: 'сводка',
+  },
+  {
     type: 'run.cancelled',
     kind: 'info',
     defaults: { push: 'off', dashboard: 'off' },

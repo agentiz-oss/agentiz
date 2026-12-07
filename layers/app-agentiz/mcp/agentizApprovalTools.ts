@@ -91,6 +91,7 @@ const decideApprovalTool: IMcpTool = {
       decision: { type: 'string', enum: ['approved', 'rejected'] },
       comment: { type: 'string', description: 'Required for "rejected": the remark the agent receives as its next task.' },
       decidedByUserId: { type: 'integer', description: 'Adminizer user id recorded as the decider. Omit when no person is behind the call.' },
+      option: { type: 'string', description: 'For a request with options: the key of the picked answer (decision "approved").' },
     },
   },
   async handler(params) {
@@ -108,6 +109,7 @@ const decideApprovalTool: IMcpTool = {
       actor: { id: Number.isFinite(decidedByUserId) ? decidedByUserId : null, isAdministrator: true },
       decision,
       comment: stringParam(payload, 'comment') ?? null,
+      option: stringParam(payload, 'option') ?? null,
     });
     return ApprovalService.describe(approval);
   },

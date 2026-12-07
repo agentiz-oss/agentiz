@@ -179,6 +179,18 @@ export class AgentTask extends Model<InferAttributes<AgentTask>, InferCreationAt
   @Column({ type: DataType.STRING, allowNull: true })
   declare currentWorkflowRunId: string | null;
 
+  /**
+   * Who made this task, when it was not a person: `agent` (a run through the Agent API — a
+   * director filing work for its sub-agents) or `flow` (a workflow node). NULL means a person, a
+   * tracker or "written before the column existed" — all three behave exactly as before.
+   *
+   * What it decides: the routine events of a machine-made task (a run finished, failed, pushed)
+   * go to the project's feed and the hourly digest instead of waking anybody one by one, and its
+   * failed run is not a reminder in somebody's inbox (`lib/notifications/machineTasks.ts`).
+   */
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare createdBy: CreationOptional<'agent' | 'flow' | null>;
+
   @Column({ type: DataType.DATE, defaultValue: DataType.NOW })
   declare createdAt: Date;
 

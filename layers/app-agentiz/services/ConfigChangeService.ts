@@ -367,8 +367,27 @@ export class ConfigChangeService {
       title: `Изменение настроек: ${request.entity} «${label}» — ${request.operation}`,
       description,
       tags: ['board:decision', `${PROPOSAL_TAG_PREFIX}${revision.id}`],
+      createdBy: 'agent',
     }, { id: null, name: caller.actor });
-    await revision.update({ proposalTaskId: String((task as { id: string }).id) });
+    const taskId = String((task as { id: string }).id);
+    await revision.update({ proposalTaskId: taskId });
+    // The decision itself is opened here rather than left to a graph listening for the tag: a
+    // proposal must reach the board whether or not the project keeps such a graph. Approving it
+    // applies the change through onApprovalDecided, which reads the task's tag, not the graph.
+    const { ApprovalService } = await import('./ApprovalService');
+    await ApprovalService.request({
+      projectId: caller.projectId,
+      taskId,
+      title: `Изменение настроек: ${request.entity} «${label}» — ${request.operation}`.slice(0, 250),
+      category: 'Решения совета',
+      askedBy: caller.actor,
+      question: description,
+      options: [
+        { key: 'apply', label: 'Утвердить — применить изменение', recommended: true },
+      ],
+      answerKinds: ['text'],
+      requestedByRunId: caller.runId,
+    });
     return { revision, task };
   }
 

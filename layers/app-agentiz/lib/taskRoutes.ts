@@ -327,6 +327,8 @@ export const taskRoutes: AdminizerRouteMiddleware[] = [
             actor: panelActor(req),
             decision,
             comment: req.body?.comment === undefined ? null : str(req.body.comment),
+            option: req.body?.option ? str(req.body.option) : null,
+            attachmentIds: Array.isArray(req.body?.attachmentIds) ? req.body.attachmentIds.map(String) : null,
           });
           return res.json({ data: await ApprovalService.describe(decided) });
         }

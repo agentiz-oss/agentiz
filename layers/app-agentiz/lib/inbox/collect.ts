@@ -11,6 +11,9 @@ import { AgentTask } from '../../models/AgentTask';
 import { AgentWorker } from '../../models/AgentWorker';
 import { AgentWorkerHarness } from '../../models/AgentWorkerHarness';
 import { AgentWorkspaceProposal } from '../../models/AgentWorkspaceProposal';
+import { AgentWorkflowRun } from '../../models/AgentWorkflowRun';
+import { AgentWorkflowSpec } from '../../models/AgentWorkflowSpec';
+import { quietForMachineTask } from '../notifications/machineTasks';
 import { AgentWorkspaceProposalService } from '../../services/AgentWorkspaceProposalService';
 import { accessActorId, can, type AccessActor } from '../access/projectAccess';
 import { MIXED_HARNESS_KEY } from '../harness';
@@ -110,12 +113,36 @@ function openPullRequests(rows: AgentActivity[], taskById: Map<string, AgentTask
   return rows.filter((row) => {
     const task = row.taskId ? taskById.get(row.taskId) : null;
     if (!task || closed.has(task.status)) return false;
+    // A machine-made task's PR is the director's to follow, not a reminder for a person.
+    if (quietForMachineTask('pr.opened', task, task.projectId)) return false;
     // One row per run: a re-opened PR for the same run is the same thing to look at.
     const key = row.runId ?? row.id;
     if (seenRuns.has(key)) return false;
     seenRuns.add(key);
     return true;
   });
+}
+
+/**
+ * The name of the workflow behind each approval — the inbox group of an approval that has no
+ * `category` of its own (every approval written before categories existed).
+ */
+async function approvalWorkflowNames(approvals: AgentApprovalRequest[]): Promise<Map<string, string>> {
+  const runIds = [...new Set(approvals.filter((item) => !item.category && item.workflowRunId).map((item) => item.workflowRunId!))];
+  if (!runIds.length) return new Map();
+  const runs = await AgentWorkflowRun.findAll({ where: { id: { [Op.in]: runIds } }, attributes: ['id', 'specId'] });
+  const specs = await AgentWorkflowSpec.findAll({
+    where: { id: { [Op.in]: [...new Set(runs.map((run) => run.specId))] } },
+    attributes: ['id', 'name'],
+  });
+  const specName = new Map(specs.map((spec) => [spec.id, spec.name]));
+  const runSpec = new Map(runs.map((run) => [run.id, run.specId]));
+  const names = new Map<string, string>();
+  for (const approval of approvals) {
+    const name = approval.workflowRunId ? specName.get(runSpec.get(approval.workflowRunId) ?? '') : undefined;
+    if (name) names.set(approval.id, name);
+  }
+  return names;
 }
 
 /**
@@ -292,6 +319,7 @@ export async function collectInboxItems(scope: InboxScope): Promise<CollectedInb
 
   const failedRuns = await latestRunPerTask(failedTasks.map((task) => task.id));
   const authBlocked = await authBlockedRuns(projectIds);
+  const workflowNames = await approvalWorkflowNames(approvals);
 
   const runIds = new Set<string>([
     ...authBlocked.map((item) => item.run.id),
@@ -361,6 +389,7 @@ export async function collectInboxItems(scope: InboxScope): Promise<CollectedInb
         verdict: run?.verdict ?? null,
         verdictReason: run?.verdictReason ?? null,
         branch: run?.branch ?? null,
+        workflowName: workflowNames.get(item.id) ?? null,
       });
     }),
     ...held.map(({ diff, run }) => heldDiffItem(diff, run, contextOf(run.projectId, run.taskId, run.pipelineSpecId))),
@@ -369,6 +398,8 @@ export async function collectInboxItems(scope: InboxScope): Promise<CollectedInb
     ...failedTasks.flatMap((task) => {
       const run = failedRuns.get(task.id);
       if (!run || proposals.some((proposal) => proposal.taskId === task.id)) return [];
+      // A machine-made task's failure goes to the feed and the hourly digest, not to a person.
+      if (quietForMachineTask('run.failed', task, task.projectId, run.pipelineSpecId)) return [];
       return [runFailureItem(run, contextOf(task.projectId, task.id, run.pipelineSpecId))];
     }),
     ...openPullRequests(openedPrs, taskById).map((row) => pullRequestItem({
@@ -467,6 +498,7 @@ export async function collectTaskInboxItems(
     AgentRun.findAll({ where: { taskId: task.id }, attributes: ['id', 'pipelineSpecId', 'verdict', 'verdictReason'] }),
     authBlockedRuns([task.projectId]),
   ]);
+  const workflowNames = await approvalWorkflowNames(approvals);
   const runById = new Map(runs.map((run) => [run.id, run]));
   const runIds = new Set(runs.map((run) => run.id));
   const pipelineOfRun = new Map(runs.map((run) => [run.id, run.pipelineSpecId ?? null]));
@@ -515,6 +547,7 @@ export async function collectTaskInboxItems(
         verdict: run?.verdict ?? null,
         verdictReason: run?.verdictReason ?? null,
         branch: run?.branch ?? null,
+        workflowName: workflowNames.get(item.id) ?? null,
       });
     })),
     ...held.filter(({ run }) => run.taskId === task.id)

@@ -66,6 +66,7 @@ import { ActivityNotifierCollectionHandler } from './lib/ActivityNotifierCollect
 import { WebhookMapperCollectionHandler } from './lib/WebhookMapperCollection';
 import { HarnessLimitProviderCollectionHandler } from './lib/HarnessLimitProviderCollection';
 import { registerActivityNotifier, unregisterActivityNotifier } from './lib/activityNotifiers';
+import { SpeechToTextCollectionHandler } from './lib/speechToText';
 import { DashboardActivityNotifier } from './lib/notifications/DashboardActivityNotifier';
 import { forgetAdminizerNotifications, useAdminizerNotifications } from './lib/notifications/dashboardNotifications';
 import { forgetNotifySettingStorage, notifyPolicySettingSlots, useNotifySettingStorage } from './lib/notifications/policySettings';
@@ -98,6 +99,7 @@ import { createWorkerApiRouter, WORKER_API_BASE } from './lib/workerApiRouter';
 import { AGENT_API_BASE, createAgentApiRouter } from './lib/agentApi/agentApiRouter';
 import { createPrivacyPolicyRouter, PRIVACY_POLICY_PATH } from './lib/privacyPolicyRouter';
 import { scheduleServerVersionAnnouncement } from './lib/serverVersion';
+import { startMachineTaskDigest, stopMachineTaskDigest } from './lib/notifications/machineTasks';
 import { agentizMcpTools } from './mcp/agentizTools';
 import type { IMcpTool } from '@nodeknit/app-mcp';
 import { adminizerModuleStylesheet } from './lib/adminizerModuleUrl';
@@ -265,6 +267,13 @@ export class AppAgentiz extends AbstractApp {
      */
     @CollectionHandler('activityNotifiers')
     activityNotifiersHandler = new ActivityNotifierCollectionHandler();
+
+    /**
+     * Speech-to-text for voice answers to agents' requests (lib/speechToText.ts). The core owns
+     * no provider and no key; the layer that configures transcription contributes one.
+     */
+    @CollectionHandler('speechToText')
+    speechToTextHandler = new SpeechToTextCollectionHandler();
 
     /**
      * Who understands an incoming webhook delivery. A provider layer contributes the format it
@@ -536,6 +545,8 @@ export class AppAgentiz extends AbstractApp {
         // Tells administrators that a new build came up. Delayed, not run here: the phone's
         // notifier registers when its own layer mounts, after this one.
         this.cancelVersionAnnouncement = scheduleServerVersionAnnouncement();
+        // The hourly summary of machine-made tasks' routine events (lib/notifications/machineTasks.ts).
+        startMachineTaskDigest();
 
         if (process.env.AGENTIZ_SYNC_ENABLED === 'true') {
             this.syncTask = cron.schedule(SYNC_CRON, () => {
@@ -676,6 +687,7 @@ export class AppAgentiz extends AbstractApp {
         }
         this.cancelVersionAnnouncement?.();
         this.cancelVersionAnnouncement = null;
+        stopMachineTaskDigest();
         // Реестр навигации переживает наш аппликейшн: `add()` бросает на повторное имя, поэтому
         // ссылки надо снять, иначе повторный mount() в разработке зальёт консоль предупреждениями
         // и оставит в поиске адреса выключенного приложения. Владелец (`this.appId`) — то, что

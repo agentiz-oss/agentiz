@@ -905,6 +905,33 @@ export const approvalNode: NodeTypeDefinition = {
         description: 'По одной в строке, в виде «Название|https://…». Диф и так открывается кнопкой;'
           + ' сюда — превью и внешнее. Подстановки: {{payload.branchSlug}}, {{payload.commitUrl}}',
       },
+      category: {
+        type: 'string',
+        title: 'Группа во «Входящих»',
+        description: 'Бейдж, под которым заявка висит и считается: «Решения совета», «Действия владельца».'
+          + ' Пусто = название этого процесса',
+      },
+      askedBy: {
+        type: 'string',
+        title: 'Кто спрашивает',
+        description: 'Подпись над вопросом: «Директор». Подстановки как везде',
+      },
+      question: {
+        type: 'string',
+        title: 'Вопрос',
+        description: 'Сам вопрос, markdown. Пусто = только «Текст» выше, как раньше',
+      },
+      options: {
+        type: 'string',
+        title: 'Варианты ответа',
+        description: 'Через запятую или по строке: «key|Подпись», звёздочка в конце — рекомендованный.'
+          + ' Выбор уходит в выход «принято» как {{payload.option}} / {{payload.optionLabel}}. Пусто = «Принять/Отклонить»',
+      },
+      answerKinds: {
+        type: 'string',
+        title: 'Что можно приложить к ответу',
+        description: 'Через запятую: text, files, voice. Голос расшифровывается в текст ответа',
+      },
     },
   },
   /**
@@ -933,6 +960,11 @@ export const approvalNode: NodeTypeDefinition = {
         title: renderTemplate(ctx.config.title, ctx.msg).trim() || `Примите работу: ${task.title}`,
         message: renderTemplate(ctx.config.message, ctx.msg).trim() || null,
         links: parseLinks(renderLinkTemplate(ctx.config.links, ctx.msg)),
+        category: renderTemplate(ctx.config.category, ctx.msg).trim() || null,
+        askedBy: renderTemplate(ctx.config.askedBy, ctx.msg).trim() || null,
+        question: renderTemplate(ctx.config.question, ctx.msg).trim() || null,
+        options: renderTemplate(ctx.config.options, ctx.msg),
+        answerKinds: ctx.config.answerKinds,
       });
 
       ctx.logger.info(
@@ -1113,6 +1145,7 @@ export const taskCreateNode: NodeTypeDefinition = {
           title: title.slice(0, 250),
           description: renderTemplate(ctx.config.description, ctx.msg).trim() || undefined,
           tags: stringList(ctx.config.tags),
+          createdBy: 'flow',
         },
         // The flow is the author. A workflow acting as a named person would put that person's name
         // on work they never asked for.

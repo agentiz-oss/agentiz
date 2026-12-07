@@ -7,6 +7,8 @@ import {
   collectInboxItems,
   collectTaskInboxItems,
   isBlockingInboxItem,
+  inboxGroups,
+  type InboxGroupCount,
   workerAlerts,
   type InboxItem,
 } from '../inbox';
@@ -47,6 +49,8 @@ export interface PanelInbox {
   actionableCount: number;
   /** Rows that hold nothing and that nobody ever closes — shown, never counted. */
   reminderCount: number;
+  /** The chips above the list: rows per group, from the same rows. */
+  groups: InboxGroupCount[];
   workerAlerts: { needLogin: number; offline: number };
 }
 
@@ -90,6 +94,7 @@ export async function panelInbox(req: any): Promise<PanelInbox> {
     items: shaped,
     actionableCount: shaped.filter((item) => item.blocking).length,
     reminderCount: shaped.length - shaped.filter((item) => item.blocking).length,
+    groups: inboxGroups(items),
     workerAlerts: alerts,
   };
 }

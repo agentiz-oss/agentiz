@@ -427,7 +427,15 @@ export class AgentTaskService {
   }
 
   static async create(
-    input: { projectId: string; title: string; description?: string; tags?: string[]; priority?: string },
+    input: {
+      projectId: string;
+      title: string;
+      description?: string;
+      tags?: string[];
+      priority?: string;
+      /** Set only when a machine made it — see AgentTask.createdBy. Absent = a person. */
+      createdBy?: 'agent' | 'flow' | null;
+    },
     actor: { id: number | null; name: string },
   ): Promise<Record<string, unknown>> {
     if (!input.projectId) throw new TaskServiceError(400, 'projectId is required');
@@ -452,7 +460,8 @@ export class AgentTaskService {
       sourceName: 'Agentiz',
       raw: null,
       lastSyncedAt: null,
-    });
+      createdBy: input.createdBy ?? null,
+    } as any);
 
     await this.addComment(task.id, {
       authorKind: 'system',

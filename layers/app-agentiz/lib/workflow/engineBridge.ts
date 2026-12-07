@@ -55,10 +55,21 @@ export async function completeApprovalWait(
     taskId?: string | null;
     projectId?: string | null;
     runId?: string | null;
+    /** A structured request's answer — present only when the person picked/attached something. */
+    option?: string | null;
+    optionLabel?: string | null;
+    attachmentIds?: string[] | null;
   },
 ): Promise<void> {
   const engine = workflowEngine();
   if (!engine) return;
+  // Only when there is one: a graph saved before structured requests reads exactly the keys it did.
+  const answer: Record<string, unknown> = {};
+  if (outcome.option) {
+    answer.option = outcome.option;
+    answer.optionLabel = outcome.optionLabel ?? outcome.option;
+  }
+  if (outcome.attachmentIds?.length) answer.attachmentIds = outcome.attachmentIds;
   try {
     await engine.completeExternal(approvalRef(approvalId), {
       output: outcome.decision,
@@ -74,6 +85,7 @@ export async function completeApprovalWait(
           taskId: outcome.taskId ?? null,
           projectId: outcome.projectId ?? null,
           runId: outcome.runId ?? null,
+          ...answer,
         },
       },
     });

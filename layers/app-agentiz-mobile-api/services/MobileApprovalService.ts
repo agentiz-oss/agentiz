@@ -36,10 +36,14 @@ export class MobileApprovalService {
     userId: number | string,
     decision: 'approved' | 'rejected',
     comment?: string | null,
+    answer: { option?: string | null; attachmentIds?: string[] | null } = {},
   ): Promise<Record<string, unknown>> {
     const approval = await this.load(approvalId, userId);
     try {
-      const decided = await ApprovalService.decide({ approvalId: approval.id, actor: userId, decision, comment });
+      const decided = await ApprovalService.decide({
+        approvalId: approval.id, actor: userId, decision, comment,
+        option: answer.option ?? null, attachmentIds: answer.attachmentIds ?? null,
+      });
       return ApprovalService.describe(decided);
     } catch (error) {
       // The service's own statuses are already the right ones for a client (409 for a decision

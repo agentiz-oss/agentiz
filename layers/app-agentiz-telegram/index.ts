@@ -12,6 +12,8 @@ import { telegramWorkflowNodes } from './lib/nodes';
 import { telegramPanelRoutes } from './lib/panelRoutes';
 import { createTelegramRouter } from './lib/router';
 import { telegramMcpTools } from './mcp/telegramTools';
+import { transcribe } from './lib/transcribe';
+import type { SpeechToTextProvider } from '../app-agentiz/lib/speechToText';
 
 const APP_ID = 'app-agentiz-telegram';
 
@@ -44,6 +46,10 @@ export class AppAgentizTelegram extends AbstractApp {
 
   @Collection
   mcpTools: IMcpTool[] = telegramMcpTools;
+
+  /** The transcription service configured here (`setTranscription`) also reads voice answers. */
+  @Collection
+  speechToText: SpeechToTextProvider[] = [{ id: 'openai-transcriptions', transcribe: (audio, name) => transcribe(audio, name) }];
 
   /** What the trigger node's config form reads: the project's chats, and a fresh link code. */
   @Collection

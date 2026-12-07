@@ -284,7 +284,7 @@ export const tasksBatchNode: NodeTypeDefinition = {
         renderTemplate(ctx.config.intro, titleMsg),
       );
       const created = await AgentTaskService.create(
-        { projectId, title: title.slice(0, 250), description, tags: batchTags },
+        { projectId, title: title.slice(0, 250), description, tags: batchTags, createdBy: 'flow' },
         { id: null, name: 'workflow' },
       );
       const batchTaskId = String(created.id ?? '');

@@ -6,6 +6,7 @@ import { dispatchActivity } from '../lib/activityNotifiers';
 import type { ActivityEvent } from '../lib/activityNotifiers';
 import { activityScope, activityTypeDef } from '../lib/notifications/activityTypes';
 import { effectiveActivityPolicy } from '../lib/notifications/policySettings';
+import { quietForMachineTask } from '../lib/notifications/machineTasks';
 import { recipientsForProject } from '../lib/access/projectAccess';
 import { administratorIds } from '../lib/access/administrators';
 
@@ -78,6 +79,8 @@ export class ActivityService {
       const run = input.runId ? await AgentRun.findByPk(input.runId) : null;
       const taskId = input.taskId ?? run?.taskId ?? null;
       const task = taskId ? await AgentTask.findByPk(taskId) : null;
+      // A routine event of a machine-made task: feed only, summed up by the hourly digest.
+      const quiet = quietForMachineTask(def.type, task, project.id, run?.pipelineSpecId ?? null);
 
       const activity = await AgentActivity.create({
         type: def.type,
@@ -89,12 +92,14 @@ export class ActivityService {
         interactionId: input.interactionId ?? null,
         title: truncate(input.title, MAX_TITLE),
         body: truncate(input.body, MAX_BODY),
-        data: input.data ?? null,
+        data: quiet ? { ...(input.data ?? {}), quiet: true } : input.data ?? null,
       });
 
       // The pipeline scope needs the spec the run was created from — run.pipelineSpecId, written in
       // createRun. Events without a run (none today) would just skip that scope.
-      const delivery = effectiveActivityPolicy(def.type, project.id, run?.pipelineSpecId ?? null);
+      const delivery = quiet
+        ? { push: 'off' as const, dashboard: 'off' as const }
+        : effectiveActivityPolicy(def.type, project.id, run?.pipelineSpecId ?? null);
 
       const event: ActivityEvent = {
         activity: {

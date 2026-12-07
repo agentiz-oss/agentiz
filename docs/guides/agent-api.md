@@ -53,6 +53,11 @@ MCP (`/mcp`) защищён одним ключом `MCP_ADMIN_KEY`: кто ег
 | `PATCH /tasks/:id` | `tags` / `addTags` / `removeTags`, `status` (`new`, `done`, `cancelled`, `ignored`), `title`, `description`, `priority`; каждое изменение пишется в обсуждение |
 | `POST /tasks/:id/comments` | Комментарий от агента |
 | `GET /runs?since=&limit=` | Запуски проекта с токенами и стоимостью, роли каждого — для учёта бюджета |
+| `POST /requests` | Спросить людей: `question`, `category` (группа во «Входящих»), `options`, `answer` (`text`/`files`/`voice`), `askedBy?`, `title?` — заводит задачу-носитель и заявку, ничего не ждёт |
+| `GET /requests?status=open\|answered\|closed&category=&since=` | Запросы проекта с ответами: выбранный вариант, текст (голос уже расшифрован), файлы |
+| `GET /requests/:id` | Один запрос |
+| `GET /tasks/:id/attachments/:aid` | Байты вложения задачи — файл или голос из ответа |
+| `GET /activities?since=&types=&limit=` | Лента событий проекта: туда, а не в телефон человека, идут рутинные события задач, заведённых агентами |
 
 Два решения, которые легко сломать:
 

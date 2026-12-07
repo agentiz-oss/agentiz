@@ -37,8 +37,15 @@ export interface ActivityPolicyEntry {
   dashboard?: ActivityDashboardMode;
 }
 
+/**
+ * What happens to the routine events of a task a machine made (AgentTask.createdBy): `digest`
+ * (built-in) = feed only plus the hourly summary; `notify` = delivered one by one like any other.
+ */
+export type MachineTasksMode = 'digest' | 'notify';
+
 /** One scope: per-type overrides plus the `mute` shortcut ("everything off, without listing types"). */
-export type ActivityPolicyScope = { mute?: boolean } & Record<string, ActivityPolicyEntry | boolean | undefined>;
+export type ActivityPolicyScope = { mute?: boolean; machineTasks?: MachineTasksMode }
+  & Record<string, ActivityPolicyEntry | boolean | string | undefined>;
 
 export interface NotifyPolicyDocument {
   defaults?: ActivityPolicyScope;
@@ -59,7 +66,7 @@ export function notifyPolicyJsonSchema(): Record<string, unknown> {
   const scope = {
     type: 'object',
     additionalProperties: false,
-    properties: { mute: { type: 'boolean' }, ...typeProperties },
+    properties: { mute: { type: 'boolean' }, machineTasks: { enum: ['digest', 'notify'] }, ...typeProperties },
   };
   return {
     type: 'object',
@@ -252,6 +259,15 @@ export function explainActivityPolicy(
     push: resolveChannel(scopes, type, 'push', builtin.push),
     dashboard: resolveChannel(scopes, type, 'dashboard', builtin.dashboard),
   };
+}
+
+/** `machineTasks` from the most specific scope that says it; `digest` when none does. */
+export function machineTasksMode(projectId: string | null, pipelineSpecId?: string | null): MachineTasksMode {
+  for (const { scope } of scopeChain(notifyPolicy(), projectId, pipelineSpecId)) {
+    const mode = scope?.machineTasks;
+    if (mode === 'digest' || mode === 'notify') return mode;
+  }
+  return 'digest';
 }
 
 /** The decision in force right now: `resolveActivityPolicy` against the document actually stored. */

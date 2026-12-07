@@ -22,6 +22,7 @@ import { AgentRun } from '../../models/AgentRun';
 import { AgentTask } from '../../models/AgentTask';
 import { AgentTaskComment } from '../../models/AgentTaskComment';
 import { PipelineSpec } from '../../models/PipelineSpec';
+import { ApprovalService } from '../../services/ApprovalService';
 import { ConfigChangeService, PROPOSAL_TAG_PREFIX, type WorkflowStore } from '../../services/ConfigChangeService';
 import { createAgentApiRouter } from './agentApiRouter';
 import { pipelineGuard, workflowGuard } from './configGuards';
@@ -267,6 +268,17 @@ describe('Agent API — director level', () => {
     await ConfigChangeService.onApprovalDecided(approval);
     expect((await content.reload()).model).toBe('claude-opus-5-5');
     expect((await AgentConfigRevision.findByPk(proposal.json.revisionId))!.status).toBe('applied');
+  });
+
+  it('a proposal opens its own board decision, and deciding it applies the change', async () => {
+    const proposal = await call('POST', '/config/proposals', {
+      entity: 'role', operation: 'update', id: content.id, values: { model: 'claude-opus-5-5' }, reason: 'naming needs depth',
+    });
+    const opened = await AgentApprovalRequest.findAll({ where: { taskId: proposal.json.task.id } });
+    expect(opened).toHaveLength(1);
+    expect(opened[0]).toMatchObject({ status: 'pending', category: 'Решения совета' });
+    await ApprovalService.decide({ approvalId: opened[0].id, actor: { id: 1, isAdministrator: true }, decision: 'approved' });
+    expect((await content.reload()).model).toBe('claude-opus-5-5');
   });
 
   it('a rejected proposal changes nothing', async () => {

@@ -2,6 +2,11 @@
   {
     "kind": "question",
     "activityType": "interaction.created",
+    "group": {
+      "key": "question",
+      "label": "Вопрос"
+    },
+    "request": null,
     "badge": "вопрос",
     "dismissible": false,
     "dismissedAt": null,

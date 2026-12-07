@@ -15,6 +15,7 @@ import {
   collectRunInboxItems,
   collectTaskInboxItems,
   isBlockingInboxItem,
+  inboxGroups,
   sortInboxItems,
   workerAlerts,
   type InboxItem,
@@ -174,7 +175,7 @@ export class MobileActivityService {
       return {
         items: [], interactions: [], proposals: [], heldRuns: [],
         // Still counted: an administrator with no project of their own has installation rows.
-        actionableCount: 0, dismissedCount: 0, unseen: await this.unseenCount(ownerId, userId),
+        actionableCount: 0, groups: [], dismissedCount: 0, unseen: await this.unseenCount(ownerId, userId),
         workerAlerts: await workerAlerts(),
       };
     }
@@ -246,6 +247,8 @@ export class MobileActivityService {
        * forever until "12 требуют действия" stopped meaning anything at all.
        */
       actionableCount: items.filter(isBlockingInboxItem).length,
+      /** The chips above the list — rows per group («Решения совета 9»), from the same rows. */
+      groups: inboxGroups(items),
       /** How many rows this caller has hidden — the "Скрытые (N)" switch, nothing else. */
       dismissedCount,
       unseen,

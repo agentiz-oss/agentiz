@@ -276,6 +276,21 @@
   `can(actor, projectId, approval.assigneeToken)`; the mobile inbox filters **per row**
   (`decidableApprovals`), because a blocking row shown to somebody who cannot act on it never goes
   away for them.
+- An agent **asks people and moves on** through `POST /requests` of the Agent API (long form:
+  [`docs/guides/human-requests.md`](docs/guides/human-requests.md)): the request is an
+  `AgentApprovalRequest` with `category`/`askedBy`/`question`/`options`/`answerKinds` on a carrier
+  task tagged `human:request`, never an `AgentRunInteraction` (that one parks a live lease). All
+  structured columns are nullable and an approval without them renders and decides exactly as
+  before; `ApprovalService.decide` takes `option` + `attachmentIds` beside `decision`/`comment` and
+  writes the answer into the task thread **directly and `silent`** (a human comment through
+  `AgentTaskService.addComment` would start a pipeline run). Voice is an audio attachment
+  transcribed through the `speechToText` collection — the core owns no provider and no key. The
+  inbox chips are `InboxItem.group`, counted from the same rows (`inboxGroups`), never separately.
+  The other half: `AgentTask.createdBy` (`agent`/`flow`, NULL = person/tracker/legacy) makes the
+  routine events of a machine-made task (`MACHINE_ROUTINE_TYPES` in
+  `lib/notifications/machineTasks.ts`) feed-only with `data.quiet`, summed up hourly as
+  `digest.machine_tasks` whose cursor is the journal itself; `approval.requested` is never in that
+  set, and `machineTasks: "notify"` in a policy scope turns it back.
 - **What a finished run produced is a property of the run, not of the graph that asked for it.**
   `msg.payload` after `agentiz.pipeline` carries the outcome (status/summary/verdict) *and* the
   facts — branch, commit, PR, base, diff counts, task title, project slug — collected by

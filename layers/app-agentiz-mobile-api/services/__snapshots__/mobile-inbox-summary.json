@@ -3,6 +3,11 @@
     {
       "kind": "harness_auth",
       "activityType": "harness.auth_required",
+      "group": {
+        "key": "harness_auth",
+        "label": "Нужен вход"
+      },
+      "request": null,
       "badge": "нужен вход",
       "dismissible": false,
       "dismissedAt": null,
@@ -43,6 +48,11 @@
     {
       "kind": "question",
       "activityType": "interaction.created",
+      "group": {
+        "key": "question",
+        "label": "Вопрос"
+      },
+      "request": null,
       "badge": "вопрос",
       "dismissible": false,
       "dismissedAt": null,
@@ -83,6 +93,11 @@
     {
       "kind": "review",
       "activityType": "proposal.waiting_review",
+      "group": {
+        "key": "review",
+        "label": "Ревью"
+      },
+      "request": null,
       "badge": "ревью",
       "dismissible": false,
       "dismissedAt": null,
@@ -128,6 +143,11 @@
     {
       "kind": "approval",
       "activityType": "approval.requested",
+      "group": {
+        "key": "approval:Решения",
+        "label": "Решения"
+      },
+      "request": null,
       "badge": "решение",
       "dismissible": false,
       "dismissedAt": null,
@@ -178,6 +198,11 @@
     {
       "kind": "pr",
       "activityType": "pr.opened",
+      "group": {
+        "key": "pr",
+        "label": "Pull request"
+      },
+      "request": null,
       "badge": "pull request",
       "dismissible": true,
       "dismissedAt": null,
@@ -250,6 +275,38 @@
   ],
   "heldRuns": [],
   "actionableCount": 4,
+  "groups": [
+    {
+      "key": "harness_auth",
+      "label": "Нужен вход",
+      "count": 1,
+      "blocking": 1
+    },
+    {
+      "key": "question",
+      "label": "Вопрос",
+      "count": 1,
+      "blocking": 1
+    },
+    {
+      "key": "review",
+      "label": "Ревью",
+      "count": 1,
+      "blocking": 1
+    },
+    {
+      "key": "approval:Решения",
+      "label": "Решения",
+      "count": 1,
+      "blocking": 1
+    },
+    {
+      "key": "pr",
+      "label": "Pull request",
+      "count": 1,
+      "blocking": 0
+    }
+  ],
   "dismissedCount": 0,
   "unseen": 1,
   "workerAlerts": {

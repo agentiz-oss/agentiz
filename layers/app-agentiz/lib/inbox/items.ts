@@ -114,9 +114,34 @@ export interface InboxNotify {
   label: string;
 }
 
+/**
+ * The badge a row is counted under at the top of «Ждёт от вас» — «Решения совета 9 · Ревью 1».
+ *
+ * A structured request names its own (`AgentApprovalRequest.category`); an older approval falls
+ * back to the name of the workflow that opened it; every other row is grouped by its kind's badge.
+ * `key` is stable for filtering, `label` is what a person reads.
+ */
+export interface InboxGroup {
+  key: string;
+  label: string;
+}
+
+/**
+ * What an agent asked, when the row is a structured request — the client renders the options as
+ * buttons and offers the attachments `answerKinds` allows. NULL on every other row.
+ */
+export interface InboxRequest {
+  askedBy: string | null;
+  question: string | null;
+  options: Array<{ key: string; label: string; hint?: string; recommended?: boolean }>;
+  answerKinds: Array<'text' | 'files' | 'voice'>;
+}
+
 export interface InboxItem {
   /** Stable across refreshes and unique across kinds — the list key on the client. */
   id: string;
+  group: InboxGroup;
+  request: InboxRequest | null;
   kind: InboxItemKind;
   /** The catalogue entry this maps to: the badge's source, and the policy scope it is muted by. */
   activityType: string;
@@ -212,6 +237,28 @@ export function isBlockingInboxItem(item: InboxItem): boolean {
   return BLOCKING.has(item.kind);
 }
 
+/** One chip at the top of «Ждёт от вас»: its rows, and how many of them hold something. */
+export interface InboxGroupCount extends InboxGroup {
+  count: number;
+  blocking: number;
+}
+
+/**
+ * The chips, in the order their first row appears in the (already sorted) list — so the group of
+ * whatever is most urgent comes first. Built from the same rows the list shows, never counted
+ * separately, or a chip and the list below it would start disagreeing.
+ */
+export function inboxGroups(items: InboxItem[]): InboxGroupCount[] {
+  const groups = new Map<string, InboxGroupCount>();
+  for (const item of items) {
+    const group = groups.get(item.group.key) ?? { ...item.group, count: 0, blocking: 0 };
+    group.count += 1;
+    if (isBlockingInboxItem(item)) group.blocking += 1;
+    groups.set(item.group.key, group);
+  }
+  return [...groups.values()];
+}
+
 export interface InboxContext {
   task?: AgentTask | null;
   project?: AgentProject | null;
@@ -296,11 +343,17 @@ function plural(count: number, one: string, few: string, many: string): string {
   return many;
 }
 
+function capitalize(text: string): string {
+  return text ? text[0].toUpperCase() + text.slice(1) : text;
+}
+
 function base(kind: InboxItemKind, activityType: string, context: InboxContext, projectId: string) {
   const def = activityTypeDef(activityType);
   return {
     kind,
     activityType,
+    group: { key: kind, label: capitalize(def.badge) } as InboxGroup,
+    request: null as InboxRequest | null,
     badge: def.badge,
     dismissible: !BLOCKING.has(kind),
     dismissedAt: null as Date | null,
@@ -468,14 +521,20 @@ export function approvalItem(
     verdictReason?: string | null;
     /** The run being decided on, when the request names one — its branch is a fact, its prose is not. */
     branch?: string | null;
+    /** The name of the workflow that opened it — the group of an approval with no category. */
+    workflowName?: string | null;
   },
 ): InboxItem {
   const linkCount = approval.links?.length ?? 0;
   const verdict = context.verdict
     ? `вердикт агента: ${context.verdict === 'pass' ? 'ок' : 'не ок'}`
     : null;
+  const groupLabel = approval.category || context.workflowName || 'Решения';
+  const structured = Boolean(approval.question || approval.options?.length || approval.answerKinds?.length || approval.requestedByRunId);
+  if (structured) return requestItem(approval, context, groupLabel);
   return {
     ...base('approval', 'approval.requested', context, approval.projectId),
+    group: { key: `approval:${groupLabel}`, label: groupLabel },
     id: `approval:${approval.id}`,
     approvalId: approval.id,
     headline: approval.title,
@@ -504,6 +563,58 @@ export function approvalItem(
       ...(approval.runId
         ? [{ key: 'open_run' as const, label: 'Посмотреть изменения', style: 'default' as const }]
         : []),
+      ...(approval.links?.[0]
+        ? [{ key: 'open_url' as const, label: approval.links[0].label || 'Открыть ссылку', style: 'default' as const }]
+        : []),
+    ],
+  };
+}
+
+/**
+ * An agent's question to people (`POST /requests`, or an `agentiz.approval` node with a question
+ * or options). Same `approval` kind — blocking, counted, decided through the same endpoints — but
+ * worded as what it is: somebody asks, here is the question and the answers to pick from. The
+ * structured part travels in `request`; `actions` stay approve/reject so a client that predates
+ * `request` still has a working pair of buttons (approve then takes the recommended option).
+ */
+function requestItem(
+  approval: AgentApprovalRequest,
+  context: InboxContext,
+  groupLabel: string,
+): InboxItem {
+  const options = approval.options ?? [];
+  const recommended = options.find((option) => option.recommended);
+  return {
+    ...base('approval', 'approval.requested', context, approval.projectId),
+    group: { key: `approval:${groupLabel}`, label: groupLabel },
+    request: {
+      askedBy: approval.askedBy ?? null,
+      question: approval.question ?? approval.message ?? null,
+      options,
+      answerKinds: approval.answerKinds ?? ['text'],
+    },
+    id: `approval:${approval.id}`,
+    approvalId: approval.id,
+    badge: groupLabel.toLowerCase(),
+    headline: approval.title,
+    facts: join([
+      approval.askedBy ? `спрашивает ${approval.askedBy}` : null,
+      options.length ? `${options.length} ${plural(options.length, 'вариант', 'варианта', 'вариантов')}` : null,
+      recommended ? `рекомендует «${recommended.label}»` : null,
+    ]),
+    explain: options.length
+      ? 'Агент ждёт вашего решения. Выберите вариант — можно добавить текст или файл; ответ уйдёт'
+        + ' в задачу, и агент заберёт его. «Отклонить» — с причиной: вопрос снят.'
+      : 'Агент ждёт вашего ответа. Напишите его (можно приложить файл); ответ уйдёт в задачу, и'
+        + ' агент заберёт его. «Отклонить» — с причиной: вопрос снят.',
+    projectId: approval.projectId,
+    taskId: approval.taskId,
+    runId: approval.runId,
+    url: approval.links?.[0]?.url ?? null,
+    waitingSince: approval.createdAt ?? null,
+    actions: [
+      { key: 'approve', label: options.length ? (recommended ? `Ответить: ${recommended.label}` : 'Ответить') : 'Ответить', style: 'primary' },
+      { key: 'reject', label: 'Отклонить…', style: 'danger' },
       ...(approval.links?.[0]
         ? [{ key: 'open_url' as const, label: approval.links[0].label || 'Открыть ссылку', style: 'default' as const }]
         : []),
