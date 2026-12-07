@@ -32,7 +32,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from .agent_api import agent_api_env, agent_api_environment
@@ -58,6 +58,10 @@ CONFIG_VERSION = 1
 
 class WorkerError(RuntimeError):
     pass
+
+
+# Pauses between attempts to deliver a job result over a broken connection (about 4 minutes total).
+RESULT_RETRY_DELAYS_SEC = (5, 15, 30, 60, 120)
 
 
 class HttpStatusError(WorkerError):
@@ -329,8 +333,27 @@ class Client:
         return data if status == 200 else None
 
     def post(self, path: str, job: dict[str, Any], extra: dict[str, Any], timeout: float = 70) -> Any:
-        return self.request("POST", path, {"schemaVersion": SCHEMA_VERSION, "attempt": job["attempt"], "leaseToken": job["leaseToken"], **extra},
-                            timeout=timeout)[1]
+        body = {"schemaVersion": SCHEMA_VERSION, "attempt": job["attempt"], "leaseToken": job["leaseToken"], **extra}
+        if not path.endswith("/result"):
+            return self.request("POST", path, body, timeout=timeout)[1]
+        # A result is the one report that must arrive: after a commit job it is the only record that
+        # the push happened. A dropped connection used to surface as "push_failed" on a commit that
+        # was already on the remote, holding the directory until someone released it by hand. The
+        # server deduplicates results by resultId, so sending the same body again is safe.
+        for delay in (*RESULT_RETRY_DELAYS_SEC, None):
+            try:
+                return self.request("POST", path, body, timeout=timeout)[1]
+            except HttpStatusError as error:
+                # A gateway answering for a restarting server is the same outage in another form.
+                if error.code not in (502, 503, 504) or delay is None:
+                    raise
+                print(f"POST {path}: HTTP {error.code}; retry in {delay}s", file=sys.stderr, flush=True)
+                time.sleep(delay)
+            except (URLError, OSError) as error:
+                if delay is None:
+                    raise
+                print(f"POST {path}: {error}; retry in {delay}s", file=sys.stderr, flush=True)
+                time.sleep(delay)
 
     def heartbeat(self, job: dict[str, Any]) -> Any:
         # Well under the 60 s lease: a heartbeat that waits longer than the lease is already too late.

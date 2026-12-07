@@ -72,3 +72,56 @@ def test_job_loop_survives_a_job_that_raises(tmp_path, monkeypatch):
     with pytest.raises(Stop):
         main.job_loop(settings, Client())
     assert ran == ["a", "b"]
+
+
+def _client(tmp_path):
+    from agentiz_worker.main import Client
+    return Client(Settings.from_mapping({"apiUrl": "https://x/api/agentiz/worker/v1", "token": "t",
+                                         "workspace": str(tmp_path)}, once=False))
+
+
+def test_result_is_resent_after_a_dropped_connection(tmp_path, monkeypatch):
+    from urllib.error import URLError
+    client = _client(tmp_path)
+    calls = []
+
+    def request(method, path, body=None, timeout=70):
+        calls.append(body["resultId"])
+        if len(calls) < 3:
+            raise URLError("[SSL: UNEXPECTED_EOF_WHILE_READING]")
+        return 200, {"ok": True}
+
+    monkeypatch.setattr(client, "request", request)
+    monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+    assert client.post("/jobs/j1/result", JOB, {"resultId": "r1"}) == {"ok": True}
+    assert calls == ["r1", "r1", "r1"]
+
+
+def test_result_retries_a_gateway_error_but_not_a_refusal(tmp_path, monkeypatch):
+    client = _client(tmp_path)
+    codes = iter([503, 413])
+    monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+
+    def request(method, path, body=None, timeout=70):
+        code = next(codes)
+        raise HttpStatusError(f"HTTP {code}", code)
+
+    monkeypatch.setattr(client, "request", request)
+    with pytest.raises(HttpStatusError) as caught:
+        client.post("/jobs/j1/result", JOB, {"resultId": "r1"})
+    assert caught.value.code == 413
+
+
+def test_heartbeat_is_not_retried(tmp_path, monkeypatch):
+    from urllib.error import URLError
+    client = _client(tmp_path)
+    calls = []
+
+    def request(method, path, body=None, timeout=70):
+        calls.append(path)
+        raise URLError("down")
+
+    monkeypatch.setattr(client, "request", request)
+    with pytest.raises(URLError):
+        client.post("/jobs/j1/heartbeat", JOB, {})
+    assert len(calls) == 1
