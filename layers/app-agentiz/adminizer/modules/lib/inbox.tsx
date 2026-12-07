@@ -159,6 +159,12 @@ function InboxRow({ item, selected, onSelect }: {
  * instead of a control that is guaranteed to fail.
  */
 export function InboxDecision({ item, onDone }: { item: PanelInboxItem; onDone: () => void }) {
+  // Keyed by the row: a half-typed answer or a picked option must never travel to another request.
+  if (item.request) return <RequestAnswer key={item.id} item={item} onDone={onDone} />;
+  return <ActionButtons key={item.id} item={item} onDone={onDone} />;
+}
+
+function ActionButtons({ item, onDone }: { item: PanelInboxItem; onDone: () => void }) {
   const [comment, setComment] = React.useState('');
   const [busy, setBusy] = React.useState<string | null>(null);
 
@@ -365,7 +371,7 @@ function InboxDetail({ item, onDone }: { item: PanelInboxItem; onDone: () => voi
           <p className="rounded border bg-muted/40 px-2 py-1 font-mono text-[11px] text-muted-foreground">{item.facts}</p>
         )}
 
-        {item.request ? <RequestAnswer item={item} onDone={onDone} /> : <InboxDecision item={item} onDone={onDone} />}
+        <InboxDecision item={item} onDone={onDone} />
 
         {item.notify && (
           <>
