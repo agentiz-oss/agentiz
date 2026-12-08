@@ -326,7 +326,7 @@ class Client:
     def register(self) -> Any:
         return self.request("POST", "/register", {"schemaVersion": SCHEMA_VERSION, "instanceId": self.settings.instance_id,
             "version": worker_version(), "capabilities": {"executors": ["openhands-acp"], "workspaceModes": ["host", "docker"],
-                "workspaceGit": True, "jobKinds": ["pipeline", "workspace_commit_push", "workspace_reset"], "fileFetch": True,
+                "workspaceGit": True, "jobKinds": ["pipeline", "workspace_commit_push", "workspace_reset", "workspace_remove"], "fileFetch": True,
                 "humanInput": {"modes": ["form"], "nativeRoundTrip": True, "durableResume": False}, "maxConcurrency": self.settings.slots}})[1]
 
     def claim(self) -> dict[str, Any] | None:
