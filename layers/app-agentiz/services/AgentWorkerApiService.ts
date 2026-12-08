@@ -28,6 +28,7 @@ import type { ClassifiedLimit } from './AgentRunDeferService';
 import { AgentWorkerRegistryService } from './AgentWorkerRegistryService';
 import type { AgentWorker } from '../models/AgentWorker';
 import { AgentRunInteractionService, InteractionError } from './AgentRunInteractionService';
+import { markDelivered, pendingForRun } from '../lib/liveComments';
 import { AgentWorkspaceProposal } from '../models/AgentWorkspaceProposal';
 import { AgentTaskWorkspace } from '../models/AgentTaskWorkspace';
 import { AgentTaskWorkspaceService } from './AgentTaskWorkspaceService';
@@ -1052,6 +1053,34 @@ export class AgentWorkerApiService {
       if (error instanceof InteractionError) throw new WorkerApiError(error.status, error.message);
       throw error;
     }
+  }
+
+  /**
+   * Soft amendments (lib/liveComments.ts): remarks written into the thread after this run's
+   * snapshot was frozen and not yet handed to it. Empty when the pipeline has not opted in.
+   */
+  static async liveComments(jobId: string, body: unknown, authHeader: string, ip?: string | null): Promise<Record<string, unknown>> {
+    const worker = await this.authorize(authHeader, ip);
+    const payload = objectBody(body);
+    const job = await this.requireLeasedJob(jobId, payload, worker);
+    const run = job.runId ? await AgentRun.findByPk(job.runId) : null;
+    if (!run) return { schemaVersion: SCHEMA_VERSION, comments: [] };
+    return { schemaVersion: SCHEMA_VERSION, comments: await pendingForRun(run, job.snapshot as Record<string, unknown>) };
+  }
+
+  /** The worker handed these remarks to the agent: record it on the comments and in the thread. */
+  static async acknowledgeLiveComments(jobId: string, body: unknown, authHeader: string, ip?: string | null): Promise<Record<string, unknown>> {
+    const worker = await this.authorize(authHeader, ip);
+    const payload = objectBody(body);
+    const job = await this.requireLeasedJob(jobId, payload, worker);
+    const run = job.runId ? await AgentRun.findByPk(job.runId) : null;
+    if (!run) return { schemaVersion: SCHEMA_VERSION, delivered: [] };
+    const ids = Array.isArray(payload.ids) ? payload.ids.map(String) : [];
+    const delivered = await markDelivered(run, job.snapshot as Record<string, unknown>, ids, {
+      stageExecutionId: typeof payload.stageExecutionId === 'string' ? payload.stageExecutionId : null,
+      role: typeof payload.role === 'string' ? payload.role : null,
+    });
+    return { schemaVersion: SCHEMA_VERSION, delivered: delivered.map((item) => item.id) };
   }
 
   private static async requireLeasedJob(jobId: string, payload: Record<string, unknown>, worker: AgentWorker): Promise<AgentRunJob> {

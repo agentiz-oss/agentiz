@@ -12,6 +12,11 @@
       "default": false,
       "description": "\"director\" additionally opens the configuration endpoints of the Agent API — this project's roles, pipeline specs and workflows, plus read-only capacity — behind server-side guards: what a director may not change alone is refused with 403 board_required and can be filed as a board proposal. true: Give the agent of every run of this pipeline a short-lived token for the Agent API (/api/agentiz/agent/v1): list, read, create and edit this project's tasks, their tags and threads, and read the project's runs with their cost. The token works only while the run is active and only for this project. Host runtime only: the worker passes AGENTIZ_API_URL and AGENTIZ_RUN_TOKEN to the agent's environment."
     },
+    "liveComments": {
+      "type": "boolean",
+      "default": false,
+      "description": "Soft amendments. true: a remark (human or agent comment) written into the task thread while a run of this pipeline is working reaches that run — the worker hands it to the agent in the same conversation between turns and at each stage start (\"учти, не начинай заново\"), records the delivery on the comment and posts a system note. Remarks no run took are raised again when the flow releases the task. false/absent: the run sees only the thread frozen at queue time, as before."
+    },
     "stages": {
       "type": "array",
       "minItems": 1,

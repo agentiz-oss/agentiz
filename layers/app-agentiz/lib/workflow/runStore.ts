@@ -2,6 +2,7 @@ import type { ExternalRef, WorkflowRunRecord, WorkflowRunStore } from '@nodeknit
 import { AgentTask } from '../../models/AgentTask';
 import { AgentWorkflowRun } from '../../models/AgentWorkflowRun';
 import { ApprovalService } from '../../services/ApprovalService';
+import { reemitDeferred } from '../liveComments';
 
 /**
  * The engine's run state, on a table (`workflowStores` collection).
@@ -187,6 +188,16 @@ async function releaseTask(run: WorkflowRunRecord): Promise<void> {
     );
   } catch (error) {
     console.error(`[AppAgentiz] failed to release task ${taskId} of workflow run ${run.id}:`, error);
+    return;
+  }
+  // Remarks the comment trigger skipped while this flow held the task, and that none of its runs
+  // took, start one more round now (lib/liveComments.ts). Only once the task is free: the re-raised
+  // event goes through the same trigger, which would skip it again otherwise.
+  try {
+    const task = await AgentTask.findByPk(taskId);
+    if (task && !task.currentWorkflowRunId) await reemitDeferred(taskId);
+  } catch (error) {
+    console.error(`[AppAgentiz] failed to re-raise deferred remarks of task ${taskId}:`, error);
   }
 }
 

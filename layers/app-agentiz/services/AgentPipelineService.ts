@@ -1141,6 +1141,8 @@ export class AgentWorkerJobBuilder {
       // what it is given and adds only what it alone knows (the directory, which hook, the status).
       hooks: this.buildHooks(run, task, project, stages.length, repository, workspace),
       finalAction: run.pipelineSnapshot.finalAction,
+      // Soft amendments (lib/liveComments.ts): tells the worker to ask for remarks between turns.
+      liveComments: run.pipelineSnapshot.liveComments === true,
       validation: { commands: [], timeoutSec: 1800 },
       limits: { jobTimeoutSec: 3600, maxOutputBytes: 10485760, maxPatchBytes: MAX_PATCH_BYTES },
     };

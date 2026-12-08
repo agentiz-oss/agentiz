@@ -554,6 +554,8 @@ export interface PipelineSpecDef {
    * project, read-only capacity) behind server-side guards — see lib/agentApi/configGuards.ts.
    */
   agentApi?: boolean | 'director';
+  /** Soft amendments: deliver thread remarks to the live run (lib/liveComments.ts). Absent = off. */
+  liveComments?: boolean;
 }
 
 export interface AgentProjectRepoConfig {

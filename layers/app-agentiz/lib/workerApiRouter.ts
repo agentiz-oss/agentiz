@@ -201,6 +201,22 @@ export function createWorkerApiRouter(): Router {
     }
   });
 
+  router.post('/jobs/:jobId/comments', async (req, res) => {
+    try {
+      res.json(await AgentWorkerApiService.liveComments(req.params.jobId, req.body, req.header('authorization') ?? '', req.ip ?? null));
+    } catch (error) {
+      workerErrorResponse(res, error);
+    }
+  });
+
+  router.post('/jobs/:jobId/comments/ack', async (req, res) => {
+    try {
+      res.json(await AgentWorkerApiService.acknowledgeLiveComments(req.params.jobId, req.body, req.header('authorization') ?? '', req.ip ?? null));
+    } catch (error) {
+      workerErrorResponse(res, error);
+    }
+  });
+
   router.post('/jobs/:jobId/result', async (req, res) => {
     try {
       res.json(await AgentWorkerApiService.applyResult(req.params.jobId, req.body, req.header('authorization') ?? '', req.ip ?? null));

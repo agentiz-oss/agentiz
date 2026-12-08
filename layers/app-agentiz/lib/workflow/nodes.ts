@@ -17,6 +17,7 @@ import { ActivityService } from '../../services/ActivityService';
 import { ApprovalService } from '../../services/ApprovalService';
 import { PROJECT_TOKENS } from '../access/tokens';
 import { trackDetachedWork } from '../detachedWork';
+import { markDeferred } from '../liveComments';
 import type { AgentRunTrigger, AgentTaskStatus } from '../../types/agentiz';
 import {
   AGENTIZ_REPOSITORY_CI_RUN,
@@ -200,7 +201,9 @@ function triggerFilters(config: Record<string, unknown>, eventKey: string) {
   const skipIfFlowActive = config.skipIfFlowActive === undefined
     ? isComment
     : config.skipIfFlowActive !== false;
-  return { isComment, authorKinds, maxRounds, skipIfFlowActive };
+  const humanUnlimited = config.maxRoundsAgentsOnly === true;
+  const deferWhileFlowActive = config.deferIfFlowActive === true;
+  return { isComment, authorKinds, maxRounds, skipIfFlowActive, humanUnlimited, deferWhileFlowActive };
 }
 
 export const taskEventTriggerNode: NodeTypeDefinition = {
@@ -246,13 +249,27 @@ export const taskEventTriggerNode: NodeTypeDefinition = {
           'Не начинать новый запуск, пока задачей управляет другой.'
           + ' Для события «прокомментирована» по умолчанию включено',
       },
+      deferIfFlowActive: {
+        type: 'boolean',
+        title: 'Не терять комментарий, пришедший во время флоу',
+        description:
+          'Комментарий, пропущенный из-за живого флоу, запоминается и поднимается снова, когда флоу'
+          + ' отпустит задачу (если его не взял идущий запуск — spec.liveComments). По умолчанию выключено',
+      },
+      maxRoundsAgentsOnly: {
+        type: 'boolean',
+        title: 'Лимит кругов только для агентов',
+        description:
+          'Комментарий человека запускает круг всегда, лимит maxRounds считается только для'
+          + ' комментариев агентов. По умолчанию выключено',
+      },
     },
   },
   trigger: {
     bind(ctx: TriggerBindingContext): void {
       const eventKey = String(ctx.config.event ?? AGENTIZ_TASK_CREATED);
       const projectId = String(ctx.config.projectId ?? '').trim();
-      const { isComment, authorKinds, maxRounds, skipIfFlowActive } = triggerFilters(ctx.config, eventKey);
+      const { isComment, authorKinds, maxRounds, skipIfFlowActive, humanUnlimited, deferWhileFlowActive } = triggerFilters(ctx.config, eventKey);
       boundTaskTriggers.get(ctx.listenerKey)?.();
       const off = ctx.eventBus.on(eventKey, (raw) => {
         const payload = raw as (AgentizTaskCommentedPayload & AgentizTaskEventPayload) | undefined;
@@ -278,13 +295,22 @@ export const taskEventTriggerNode: NodeTypeDefinition = {
             const task = await AgentTask.findByPk(payload.taskId);
             if (!task) return;
             if (skipIfFlowActive && task.currentWorkflowRunId) {
+              // `deferIfFlowActive`: not dropped but remembered, and raised again when that flow
+              // lets the task go — unless a live run takes it first (lib/liveComments.ts).
+              if (isComment && deferWhileFlowActive && typeof payload.commentId === 'string') {
+                await markDeferred(payload.commentId, task.currentWorkflowRunId);
+              }
               console.info(
                 `[AppAgentiz] trigger ${ctx.listenerKey}: task ${task.id} is already driven by`
                 + ` workflow run ${task.currentWorkflowRunId}, not starting a second one`,
               );
               return;
             }
-            if (maxRounds > 0) {
+            // `maxRoundsAgentsOnly`: the ceiling exists against agents answering each other forever;
+            // a person's remark always gets its round.
+            const exempt = isComment && humanUnlimited
+              && String(payload.authorKind ?? '').toLowerCase() === 'human';
+            if (maxRounds > 0 && !exempt) {
               // Counted in the database, not in engine state: every round is its own
               // `AgentWorkflowRun`, so this is also the number a person can see and argue with.
               const rounds = await AgentWorkflowRun.count({ where: { taskId: task.id, specId: ctx.specId } });

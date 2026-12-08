@@ -41,6 +41,7 @@ from .changes import collect_changes
 from .harness_usage import USAGE_REPORT_INTERVAL_SEC, UsageReporter
 from .file_fetch import FileFetcher
 from .hooks import run_hook
+from .live_comments import MAX_AMENDMENT_ROUNDS, LiveComments
 from .interactions import HumanInteractionBroker, install_acp_human_input
 from .live_events import LiveEventStream, SequenceCounter
 from .prompt import build_prompt
@@ -643,7 +644,7 @@ def run_openhands(mode: str, acp_command: list[str], model: str | None, message:
                   on_agent_message: Any, interaction_broker: HumanInteractionBroker,
                   collaboration_mode: str | None = None, on_tool_progress: Any = None,
                   on_usage: Any = None, verdict_expected: bool = False,
-                  on_verdict_retry: Any = None) -> tuple[str, str | None]:
+                  on_verdict_retry: Any = None, poll_amendment: Any = None) -> tuple[str, str | None]:
     # Imports are deliberately here so `--help` and registration failures remain clear before a
     # virtualenv is installed. Both workspace choices use the same Conversation/ACPAgent flow.
     from openhands.sdk.agent import ACPAgent
@@ -692,6 +693,16 @@ def run_openhands(mode: str, acp_command: list[str], model: str | None, message:
             try:
                 conversation.send_message(message)
                 conversation.run()
+                # Soft amendments (live_comments.py): a remark written while the agent worked goes
+                # into this same conversation — context and work kept, "учти, не начинай заново".
+                # Before the verdict check, so a reviewer's verdict covers the amended work.
+                if poll_amendment:
+                    for _ in range(MAX_AMENDMENT_ROUNDS):
+                        amendment = poll_amendment()
+                        if not amendment:
+                            break
+                        conversation.send_message(amendment)
+                        conversation.run()
                 # Exactly one fallback attempt (.ai-notes/machine-verdict-plan.md §3): a model that
                 # ignored the marker format once will ignore it a third time too, and every retry
                 # costs a turn. Same `Conversation`/`forward_event` — the retry's answer overwrites
@@ -946,6 +957,7 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
         # happy path is not teardown. The original error is re-raised once the hook is done.
         stage_error: Exception | None = None
         earlier_stages: list[dict[str, Any]] = []
+        live_comments = LiveComments(client, job, emit)
         try:
             for stage in job.get("stages", []):
                 if heartbeat_failure:
@@ -980,6 +992,12 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
                     else:
                         source = "codex" if any("codex-acp" in part or "codex_acp" in part for part in command) else "claude" if any("claude-agent-acp" in part for part in command) else "acp"
                         interaction_broker = HumanInteractionBroker(client, job, str(stage_id), source, redact)
+                        stage_role = stage.get("role") or kind
+                        stage_message = build_prompt(stage, job, stage_files, earlier_stages)
+                        preamble = live_comments.stage_preamble(stage_id, stage_role)
+                        if preamble:
+                            stage_message = f"{stage_message}\n\n{preamble}"
+
                         # The level is applied around the whole stage, not inside run_openhands: for
                         # claude it is an environment variable the CLI subprocess inherits, so it has
                         # to be set before the session starts and restored before the next stage.
@@ -989,7 +1007,7 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
                                                 lambda text, stage_id=stage_id: emit("stage.model", stage_id, text)) as acp_model, \
                                 agent_api_environment(api_env if mode == "host" else {}):
                             status, agent_response = run_openhands(
-                                mode, command, acp_model, build_prompt(stage, job, stage_files, earlier_stages), settings, workdir,
+                                mode, command, acp_model, stage_message, settings, workdir,
                                 lambda text: emit("stage.event", stage_id, text),
                                 interaction_broker, collaboration_mode,
                                 on_tool_progress=lambda line, stage_id=stage_id: live.emit("stage.tool", stage_id, line, level="debug"),
@@ -998,6 +1016,7 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
                                 on_verdict_retry=lambda stage_id=stage_id: emit(
                                     "stage.verdict_retry", stage_id,
                                     "Первый ответ не содержал AGENTIZ_VERDICT — переспрашиваю ещё раз", level="warn"),
+                                poll_amendment=live_comments.poller(stage_id, stage_role),
                             )
                 except Exception:
                     if stage_usage:
