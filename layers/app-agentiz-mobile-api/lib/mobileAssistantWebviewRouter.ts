@@ -8,6 +8,16 @@ import { MobileAuthError, MobileAuthService } from '../services/MobileAuthServic
 /** The model registered by app-agentiz and rendered by the shared Adminizer UI. */
 const ASSISTANT_MODEL_ID = 'agentiz-assistant';
 const LAUNCH_TTL_MS = 60_000;
+/** What the native chat is called until the panel's own `status` answers with the model's title. */
+const ASSISTANT_TITLE = 'Agentiz Assistant';
+/**
+ * The session a native client holds in memory and puts into a Cookie header itself. Short because
+ * nothing revokes it: the client asks again before it runs out (and on a 401 from the agent routes),
+ * and every such request passes the mobile token and the permission check again.
+ */
+const NATIVE_SESSION_TTL_SECONDS = 60 * 60;
+/** The WebView's cookie, the lifetime Adminizer's own login gives. */
+const WEBVIEW_SESSION_TTL_SECONDS = 60 * 60 * 24 * 15;
 
 type AdminizerRuntime = {
   jwtSecret: string;
@@ -55,14 +65,22 @@ async function mobileUserFromBearer(req: Request, sequelize: Sequelize): Promise
   }
 }
 
-function issueAdminizerCookie(res: Response, user: any, adminizer: AdminizerRuntime) {
-  // This is deliberately the same signed, HttpOnly cookie Adminizer's own login controller issues.
-  // The later AI API requests therefore go through Adminizer's normal req.user and permission logic.
-  const token = jwt.sign({
+/**
+ * The value of the `adminizer_jwt` cookie: deliberately the same payload Adminizer's own login
+ * controller signs (`id`, `login`, `isAdministrator` — `verifyUser` in adminizer 5.1.0-build.29
+ * requires the first two), so the later AI API requests go through Adminizer's normal `req.user`
+ * and permission logic. Only the lifetime differs between the two callers.
+ */
+function signAdminizerSession(user: any, adminizer: AdminizerRuntime, ttlSeconds: number): string {
+  return jwt.sign({
     id: user.get('id'),
     login: user.get('login'),
     isAdministrator: Boolean(user.get('isAdministrator')),
-  }, adminizer.jwtSecret, { algorithm: 'HS256', expiresIn: '15d' });
+  }, adminizer.jwtSecret, { algorithm: 'HS256', expiresIn: ttlSeconds });
+}
+
+function issueAdminizerCookie(res: Response, user: any, adminizer: AdminizerRuntime) {
+  const token = signAdminizerSession(user, adminizer, WEBVIEW_SESSION_TTL_SECONDS);
   // The assistant is embedded in an iframe/WebView owned by the mobile application, so on the
   // public HTTPS deployment this is a cross-site navigation. Lax cookies are not sent for the
   // redirected iframe request and Adminizer consequently sees no req.user. CHIPS keeps this
@@ -74,7 +92,7 @@ function issueAdminizerCookie(res: Response, user: any, adminizer: AdminizerRunt
     secure: embedded,
     partitioned: embedded,
     path: '/',
-    maxAge: 1000 * 60 * 60 * 24 * 15,
+    maxAge: WEBVIEW_SESSION_TTL_SECONDS * 1000,
   });
 }
 
@@ -96,6 +114,33 @@ export function createMobileAssistantWebviewRouter(sequelize: Sequelize, adminiz
       const code = randomBytes(32).toString('base64url');
       store.set(code, { userId: String((user as any).get('id')), expiresAt: now + LAUNCH_TTL_MS });
       res.json({ url: `${req.baseUrl}/webview?code=${encodeURIComponent(code)}`, expiresAt: new Date(now + LAUNCH_TTL_MS).toISOString() });
+    } catch (error) {
+      mobileError(res, error);
+    }
+  });
+
+  /**
+   * The native chat: the client draws the conversation itself and speaks Adminizer's agent routes
+   * directly, so instead of a page to open it gets where those routes are and the cookie that opens
+   * them. The CSRF names are what adminizer's Inertia adapter compares (`XSRF-TOKEN` cookie against
+   * the `x-xsrf-token` header, a double submit the client fills with a value of its own); build.29
+   * exempts `/api/` routes from that check, and the pair is named anyway so that changing does not
+   * need an app release. `/webview-session` and `/webview` stay for the builds already shipped.
+   */
+  router.post('/session', async (req, res) => {
+    try {
+      const user = await mobileUserFromBearer(req, sequelize);
+      if (!(await hasAssistantAccess(adminizer, user))) throw new MobileAuthError(403, 'You do not have access to the Agentiz Assistant');
+      const now = Date.now();
+      res.json({
+        transport: 'adminizer-agent',
+        model: ASSISTANT_MODEL_ID,
+        title: ASSISTANT_TITLE,
+        base: `${routePrefix.replace(/\/+$/, '')}/api/ai-assistant/agent/${encodeURIComponent(ASSISTANT_MODEL_ID)}`,
+        cookie: { name: 'adminizer_jwt', value: signAdminizerSession(user, adminizer, NATIVE_SESSION_TTL_SECONDS) },
+        csrf: { cookie: 'XSRF-TOKEN', header: 'X-XSRF-TOKEN' },
+        expiresAt: new Date(now + NATIVE_SESSION_TTL_SECONDS * 1000).toISOString(),
+      });
     } catch (error) {
       mobileError(res, error);
     }
