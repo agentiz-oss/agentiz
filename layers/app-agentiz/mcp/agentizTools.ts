@@ -20,6 +20,7 @@ import { AgentCapacityService } from '../services/AgentCapacityService';
 import { capacityOverview, usageHistory, workerHarnessView } from '../lib/capacityViews';
 import { manageBusinessDataTool, manageWorkerTool } from './agentizManagementTools';
 import { agentizProposalMcpTools } from './agentizProposalTools';
+import { agentizTaskDependencyMcpTools } from './agentizTaskDependencyTools';
 import { agentizRepositoryMcpTools } from './agentizRepositoryTools';
 import { agentizCapacityActionTools } from './agentizCapacityTools';
 import { notificationPolicyMcpTools } from './notificationPolicyTools';
@@ -571,6 +572,7 @@ export const agentizMcpTools: IMcpTool[] = [
   capacityTool, capacityHistoryTool,
   syncTool, runTaskTool, cancelRunTool, manageBusinessDataTool, manageWorkerTool,
   ...agentizProposalMcpTools,
+  ...agentizTaskDependencyMcpTools,
   ...agentizRepositoryMcpTools,
   ...agentizCapacityActionTools,
   ...notificationPolicyMcpTools,

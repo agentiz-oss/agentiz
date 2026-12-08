@@ -240,7 +240,8 @@ export class AgentTaskService {
     const task = await AgentTask.findByPk(taskId);
     if (!task) throw new TaskServiceError(404, 'Task not found');
 
-    const [project, runs, comments, source, runOptions, attachments, flowRuns, approvals] = await Promise.all([
+    const { TaskDependencyService } = await import('./TaskDependencyService');
+    const [project, runs, comments, source, runOptions, attachments, flowRuns, approvals, dependencies] = await Promise.all([
       AgentProject.findByPk(task.projectId),
       AgentRun.findAll({ where: { taskId }, order: [['createdAt', 'DESC']], limit: 50 }),
       AgentTaskComment.findAll({ where: { taskId } }),
@@ -258,6 +259,8 @@ export class AgentTaskService {
       // number of rows here is exactly what `maxRounds` compares against.
       AgentWorkflowRun.findAll({ where: { taskId }, order: [['startedAt', 'DESC']], limit: 20 }),
       AgentApprovalRequest.findAll({ where: { taskId }, order: [['createdAt', 'DESC']], limit: 20 }),
+      // «Ждёт» / «Её ждут» — both directions of the task graph.
+      TaskDependencyService.list(taskId),
     ]);
 
     const latestRun = runs[0] ?? null;
@@ -279,6 +282,7 @@ export class AgentTaskService {
         canPullComments: this.canPullComments(task),
       },
       project: project ? { id: project.id, name: project.name, slug: project.slug } : null,
+      dependencies,
       source: source ? { id: source.id, name: source.name, type: source.type, isActive: source.isActive } : null,
       // Kept under its old name for the panel, which reads only this list; everything a launch may
       // choose (model, thinking level, and what runs when nothing is chosen) is in `runOptions`.
@@ -435,6 +439,13 @@ export class AgentTaskService {
       priority?: string;
       /** Set only when a machine made it — see AgentTask.createdBy. Absent = a person. */
       createdBy?: 'agent' | 'flow' | null;
+      /**
+       * What the task waits for — `[{taskId | approvalId, condition?, note?}]`
+       * (services/TaskDependencyService.ts). Written in the same transaction as the task, so the
+       * `created` event is emitted only once the edges exist and a waiting task is never started
+       * by it.
+       */
+      waitsFor?: unknown;
     },
     actor: { id: number | null; name: string },
   ): Promise<Record<string, unknown>> {
@@ -443,7 +454,16 @@ export class AgentTaskService {
     const project = await AgentProject.findByPk(input.projectId);
     if (!project) throw new TaskServiceError(404, 'Project not found');
 
-    const task = await AgentTask.create({
+    const { TaskDependencyService, TaskDependencyError } = await import('./TaskDependencyService');
+    let edges: Awaited<ReturnType<typeof TaskDependencyService.resolve>>;
+    try {
+      edges = await TaskDependencyService.resolve(input.projectId, input.waitsFor);
+    } catch (error) {
+      if (error instanceof TaskDependencyError) throw new TaskServiceError(error.status, error.message);
+      throw error;
+    }
+
+    const write = (transaction?: unknown) => AgentTask.create({
       projectId: input.projectId,
       // Locally created tasks still need a unique externalId; `local:` marks the origin clearly.
       // The random tail matters once agents create tasks: several in one millisecond is ordinary.
@@ -461,7 +481,18 @@ export class AgentTaskService {
       raw: null,
       lastSyncedAt: null,
       createdBy: input.createdBy ?? null,
-    } as any);
+    } as any, transaction ? { transaction: transaction as any } : undefined);
+
+    let task: AgentTask;
+    if (edges.length) {
+      task = await AgentTask.sequelize!.transaction(async (transaction) => {
+        const created = await write(transaction);
+        await TaskDependencyService.write(created, edges, { name: actor.name }, { transaction });
+        return created;
+      });
+    } else {
+      task = await write();
+    }
 
     await this.addComment(task.id, {
       authorKind: 'system',
@@ -470,6 +501,8 @@ export class AgentTaskService {
       body: 'Задача создана вручную в Agentiz',
       meta: { kind: 'task.created' },
     });
+    // Its card says what it waits for straight away (and a dependency met meanwhile releases it).
+    if (edges.length) await TaskDependencyService.evaluateTask(task.id);
 
     return task.toJSON();
   }

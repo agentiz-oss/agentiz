@@ -86,6 +86,7 @@ function crumbsFor(match: RouteMatch, projectName: string | null, entity?: strin
     // Same reason as the run below: the id is a uuid, and the crumb bar is not where anybody copies
     // one — the head is enough to recognise what you are on, and the whole string wraps.
     case 'project.task': return [...inProject(), { title: 'Задачи', href: href('project.tasks', { slug }) }, { title: p.taskId.slice(0, 8) }];
+    case 'project.chains': return [...inProject(), { title: 'Задачи', href: href('project.tasks', { slug }) }, { title: 'Цепочки' }];
     case 'project.runs': return [...inProject(), { title: 'Запуски' }];
     // A run is a uuid and the crumb bar is not where anybody copies one: the head is enough to
     // recognise the run you are on, and the whole string wraps onto three lines.
@@ -169,6 +170,18 @@ async function dataFor(req: any, match: RouteMatch, project: AgentProject | null
       ? await AgentRun.findByPk(match.params.runId, { attributes: ['id', 'projectId'] })
       : null;
     return { runId: match.params.runId, found: Boolean(run && run.projectId === project!.id) };
+  }
+
+  if (match.name === 'project.chains' && project) {
+    // The whole graph is small (a project's dependency edges), so it travels with the page; the
+    // screen reloads it from the same service when asked.
+    const { TaskDependencyService } = await import('../../services/TaskDependencyService');
+    const includeFinished = req.query?.all === '1';
+    return {
+      graph: await TaskDependencyService.graph(project.id, { includeFinished }),
+      includeFinished,
+      focus: typeof req.query?.focus === 'string' ? req.query.focus : null,
+    };
   }
 
   if (match.name === 'project.tasks' && project) {

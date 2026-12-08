@@ -265,7 +265,8 @@ export class MobileTaskService {
   static async detail(taskId: string, ownerId: number | string) {
     const { task, project } = await this.ownedTaskWithProject(taskId, ownerId);
 
-    const [runs, comments, pendingInteractions, attachments, actionRequired] = await Promise.all([
+    const { TaskDependencyService } = await import('../../app-agentiz/services/TaskDependencyService');
+    const [runs, comments, pendingInteractions, attachments, actionRequired, dependencies] = await Promise.all([
       AgentRun.findAll({ where: { taskId }, order: [['createdAt', 'DESC']], limit: 20 }),
       AgentTaskComment.findAll({ where: { taskId } }),
       MobileInteractionService.pendingForTask(taskId),
@@ -274,7 +275,18 @@ export class MobileTaskService {
       // hides what they have dismissed — here too, or a waved-away row would come back one screen
       // deeper.
       MobileActivityService.itemsForTask(task, project, Number(ownerId)),
+      TaskDependencyService.list(taskId),
     ]);
+    const edge = (item: Awaited<ReturnType<typeof TaskDependencyService.list>>['waitsFor'][number]) => ({
+      taskId: item.other?.id ?? null,
+      title: item.other?.title ?? null,
+      status: item.other?.status ?? null,
+      state: item.state,
+      condition: item.condition,
+      note: item.note,
+      blockedReason: item.blockedReason,
+      since: item.satisfiedAt ?? item.blockedAt ?? item.createdAt,
+    });
 
     const latestRun = runs[0] ?? null;
 
@@ -303,6 +315,15 @@ export class MobileTaskService {
         status: task.workflowStatus ?? null,
         since: task.workflowStatusAt ?? null,
         flowRunId: task.currentWorkflowRunId ?? null,
+      },
+      /**
+       * The task graph around this task (services/TaskDependencyService.ts): `waitsFor` — what it
+       * waits for (`state` waiting / met / blocked), `blocks` — the tasks that wait for it. A task
+       * with an unmet `waitsFor` is not started by anything until it is released.
+       */
+      dependencies: {
+        waitsFor: dependencies.waitsFor.map(edge),
+        blocks: dependencies.waitedBy.map(edge),
       },
       // Surfaced at task level too: a question can belong to a run the task screen is not showing
       // in full, and a blocked run must not be something the reader has to go hunting for.

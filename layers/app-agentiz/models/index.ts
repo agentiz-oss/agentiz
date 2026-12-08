@@ -31,3 +31,4 @@ export { AgentApprovalRequest } from './AgentApprovalRequest';
 export { AgentConfigRevision } from './AgentConfigRevision';
 export { AgentWorkflowVariable } from './AgentWorkflowVariable';
 export { AgentTaskWorkspace } from './AgentTaskWorkspace';
+export { AgentTaskDependency } from './AgentTaskDependency';

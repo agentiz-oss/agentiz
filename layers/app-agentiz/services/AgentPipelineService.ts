@@ -431,6 +431,11 @@ export class AgentPipelineService {
       );
       return null;
     }
+    const { TaskDependencyService } = await import('./TaskDependencyService');
+    if (await TaskDependencyService.isWaiting(task.id)) {
+      console.info(`[app-agentiz] task ${task.id} waits for other tasks; humanComment run skipped`);
+      return null;
+    }
     const spec = await resolveSpecForTask(task);
     if (spec.spec.triggers?.humanComment !== true) return null;
     return this.runTask(taskId, 'human_comment', { triggerCommentId: commentId });

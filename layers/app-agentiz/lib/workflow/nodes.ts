@@ -10,6 +10,7 @@ import { AgentTask } from '../../models/AgentTask';
 import { AgentWorkspaceProposal } from '../../models/AgentWorkspaceProposal';
 import { AgentTaskComment } from '../../models/AgentTaskComment';
 import { AgentWorkflowRun } from '../../models/AgentWorkflowRun';
+import { TaskDependencyService } from '../../services/TaskDependencyService';
 import { AgentPipelineService } from '../../services/AgentPipelineService';
 import { AgentTaskService } from '../../services/AgentTaskService';
 import { GitSyncService } from '../../services/GitSyncService';
@@ -25,6 +26,7 @@ import {
   AGENTIZ_REPOSITORY_PUSHED,
   AGENTIZ_TASK_COMMENTED,
   AGENTIZ_TASK_CREATED,
+  AGENTIZ_TASK_RELEASED,
   AGENTIZ_TASK_UPDATED,
   type AgentizRepositoryCiRunPayload,
   type AgentizRepositoryPackagePayload,
@@ -206,6 +208,22 @@ function triggerFilters(config: Record<string, unknown>, eventKey: string) {
   return { isComment, authorKinds, maxRounds, skipIfFlowActive, humanUnlimited, deferWhileFlowActive };
 }
 
+/**
+ * Node types that only decide *whether* a flow goes on — the trigger itself and the task filter.
+ *
+ * A workflow run that walked through nothing else did no work: the task did not match (it waits,
+ * it is tagged `hold`, it is not this graph's), so it is not a round of rework. Counting it was
+ * how a task that never ran once reported «круги доработки исчерпаны»: created + two remarks on a
+ * held task were three flow runs that each stopped at the filter.
+ */
+const ROUND_FREE_NODE_TYPES = new Set(['agentiz.task.trigger', 'agentiz.task.match']);
+
+/** Rounds = this graph's runs for the task that got past the filter and did something. */
+export async function countWorkRounds(taskId: string, specId: string): Promise<number> {
+  const runs = await AgentWorkflowRun.findAll({ where: { taskId, specId }, attributes: ['id', 'nodeRuns'] });
+  return runs.filter((run) => (run.nodeRuns ?? []).some((node) => !ROUND_FREE_NODE_TYPES.has(String(node?.type ?? '')))).length;
+}
+
 export const taskEventTriggerNode: NodeTypeDefinition = {
   type: 'agentiz.task.trigger',
   name: 'Задача Agentiz',
@@ -220,7 +238,7 @@ export const taskEventTriggerNode: NodeTypeDefinition = {
       event: {
         title: 'Событие',
         description: 'Какое событие задачи слушать',
-        enum: [AGENTIZ_TASK_CREATED, AGENTIZ_TASK_UPDATED, AGENTIZ_TASK_COMMENTED],
+        enum: [AGENTIZ_TASK_CREATED, AGENTIZ_TASK_UPDATED, AGENTIZ_TASK_COMMENTED, AGENTIZ_TASK_RELEASED],
         default: AGENTIZ_TASK_CREATED,
       },
       projectId: {
@@ -239,7 +257,8 @@ export const taskEventTriggerNode: NodeTypeDefinition = {
         type: 'number',
         title: 'Сколько кругов допускать',
         description:
-          'Сколько запусков этого флоу по одной задаче разрешено. 0 = без ограничения.'
+          'Сколько рабочих кругов этого флоу по одной задаче разрешено. Круг — запуск, который прошёл'
+          + ' фильтр задачи и что-то сделал; запуск, остановленный фильтром, не считается. 0 = без ограничения.'
           + ' Для события «прокомментирована» по умолчанию 3',
       },
       skipIfFlowActive: {
@@ -291,6 +310,15 @@ export const taskEventTriggerNode: NodeTypeDefinition = {
         // nobody can wait for is indistinguishable from a decision that has not been taken — see
         // lib/detachedWork.ts.
         void trackDetachedWork((async () => {
+          // A task that waits for other tasks is not started by anything but its own release, and
+          // is dropped before a round is counted — waiting must not spend the rework limit.
+          if (eventKey !== AGENTIZ_TASK_RELEASED && await TaskDependencyService.isWaiting(payload.taskId)) {
+            console.info(
+              `[AppAgentiz] trigger ${ctx.listenerKey}: task ${payload.taskId} waits for other tasks,`
+              + ` ${eventKey} ignored until it is released`,
+            );
+            return;
+          }
           if (skipIfFlowActive || maxRounds > 0) {
             const task = await AgentTask.findByPk(payload.taskId);
             if (!task) return;
@@ -313,7 +341,7 @@ export const taskEventTriggerNode: NodeTypeDefinition = {
             if (maxRounds > 0 && !exempt) {
               // Counted in the database, not in engine state: every round is its own
               // `AgentWorkflowRun`, so this is also the number a person can see and argue with.
-              const rounds = await AgentWorkflowRun.count({ where: { taskId: task.id, specId: ctx.specId } });
+              const rounds = await countWorkRounds(task.id, ctx.specId);
               if (rounds >= maxRounds) {
                 const text = `Круги доработки исчерпаны (${rounds} из ${maxRounds}) — нужен человек`;
                 console.warn(`[AppAgentiz] trigger ${ctx.listenerKey}: ${text} (task ${task.id})`);
@@ -1328,6 +1356,8 @@ export const taskNextNode: NodeTypeDefinition = {
         .sort((a, b) => trackerCreatedAt(a) - trackerCreatedAt(b));
 
       for (const candidate of candidates) {
+        // A task that waits for others is not next, however old it is.
+        if (await TaskDependencyService.isWaiting(candidate.id)) continue;
         // Conditional on the column still being empty: two ticks racing must not both take it.
         const [taken] = await AgentTask.update(
           { workflowStatus: inProgressText, workflowStatusAt: new Date() },

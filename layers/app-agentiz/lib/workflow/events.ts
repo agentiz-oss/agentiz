@@ -26,6 +26,17 @@ export const AGENTIZ_TASK_UPDATED = 'agentiz.task.updated';
 export const AGENTIZ_TASK_COMMENTED = 'agentiz.task.commented';
 
 /**
+ * Everything a task was waiting for is there now (services/TaskDependencyService.ts): the last of
+ * its `agentiz_task_dependencies` edges was met. Fired once per release, for a task still in `new`.
+ *
+ * Its own event rather than a re-emitted `created`: a graph decides on purpose whether «можно
+ * начинать» starts a pipeline, and `created` keeps meaning only «задача появилась». While a task
+ * waits, `agentiz.task.trigger` drops every other event of it, so this is the one way a waiting
+ * task is started by a flow.
+ */
+export const AGENTIZ_TASK_RELEASED = 'agentiz.task.released';
+
+/**
  * Repository facts (`.ai-notes/repository-events-workflow-plan.md` §2): commits landed in a branch,
  * a CI run finished.
  *
@@ -88,6 +99,12 @@ export interface AgentizTaskCommentedPayload extends AgentizTaskEventPayload {
    * listener does with it is the listener's business; the trigger node treats both as hard rules.
    */
   silent: boolean;
+}
+
+/** What a trigger node hands the graph as `msg.payload` for `agentiz.task.released`. */
+export interface AgentizTaskReleasedPayload extends AgentizTaskEventPayload {
+  /** The tasks it waited for, as they stood when the last one was met. */
+  waitedFor: Array<{ taskId: string; title: string; status: string; condition: string }>;
 }
 
 /** Which repository, in which project's copy of the event. Common to every repository fact. */
@@ -196,6 +213,13 @@ export class EventAgentizTaskCommented {
   arguments = [Object];
 }
 
+export class EventAgentizTaskReleased {
+  key = AGENTIZ_TASK_RELEASED;
+  name = 'Agentiz: задача дождалась';
+  description = 'Всё, чего ждала задача (другие задачи, ответ совета), готово — её можно начинать';
+  arguments = [Object];
+}
+
 export class EventAgentizRepositoryPushed {
   key = AGENTIZ_REPOSITORY_PUSHED;
   name = 'Agentiz: в репозиторий пришли коммиты';
@@ -221,6 +245,7 @@ export const agentizWorkflowEvents = [
   EventAgentizTaskCreated,
   EventAgentizTaskUpdated,
   EventAgentizTaskCommented,
+  EventAgentizTaskReleased,
   EventAgentizRepositoryPushed,
   EventAgentizRepositoryCiRun,
   EventAgentizRepositoryPackage,

@@ -135,6 +135,7 @@ import { up as upWorkflowVariables, down as downWorkflowVariables } from './umzu
 import { up as upHumanRequests, down as downHumanRequests } from './umzug/1788002200000_human_requests';
 import { up as upWorkerFiles, down as downWorkerFiles } from './umzug/1788002300000_worker_files';
 import { up as upManagedWorkspaces, down as downManagedWorkspaces } from './umzug/1788002400000_managed_workspaces';
+import { up as upTaskDependencies, down as downTaskDependencies } from './umzug/1788002500000_task_dependencies';
 
 export const umzugExports: Migration[] = [
   {
@@ -413,5 +414,11 @@ export const umzugExports: Migration[] = [
     timestamp: 1788002400000,
     up: upManagedWorkspaces,
     down: downManagedWorkspaces,
+  },
+  {
+    name: 'task_dependencies',
+    timestamp: 1788002500000,
+    up: upTaskDependencies,
+    down: downTaskDependencies,
   },
 ];

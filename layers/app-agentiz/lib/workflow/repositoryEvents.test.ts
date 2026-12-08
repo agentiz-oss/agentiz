@@ -468,7 +468,9 @@ describe('repository events', () => {
     // spec that names `agentiz.task.trigger` cannot start seeing repository events.
     const schema = taskEventTriggerNode.configSchema as any;
     expect(schema.properties.event.enum).toEqual([
-      'agentiz.task.created', 'agentiz.task.updated', 'agentiz.task.commented',
+      // `released` is a task fact too («задача дождалась», services/TaskDependencyService.ts) —
+      // still no repository event in the list.
+      'agentiz.task.created', 'agentiz.task.updated', 'agentiz.task.commented', 'agentiz.task.released',
     ]);
     expect(schema.properties.repositoryId).toBeUndefined();
     expect(schema.properties.packageName).toBeUndefined();

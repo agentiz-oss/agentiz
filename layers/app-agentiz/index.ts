@@ -17,6 +17,8 @@ import { AgentProjectMember } from './models/AgentProjectMember';
 import { AgentRole } from './models/AgentRole';
 import { PipelineSpec } from './models/PipelineSpec';
 import { AgentTask } from './models/AgentTask';
+import { AgentTaskDependency } from './models/AgentTaskDependency';
+import { TaskDependencyService } from './services/TaskDependencyService';
 import { AgentRun } from './models/AgentRun';
 import { AgentStageExecution } from './models/AgentStageExecution';
 import { AgentRunLog } from './models/AgentRunLog';
@@ -167,6 +169,8 @@ export class AppAgentiz extends AbstractApp {
         AgentWorkflowVariable,
         // A worker directory that belongs to one task and is removed after its PR is merged.
         AgentTaskWorkspace,
+        // «Задача ждёт задачу» — edges started by TaskDependencyService.
+        AgentTaskDependency,
     ];
 
     @Collection
@@ -556,6 +560,9 @@ export class AppAgentiz extends AbstractApp {
         startMachineTaskDigest();
         // Bytes pulled from workers are a cache: deleted after a couple of days (lib/workerFiles.ts).
         startWorkerFileSweeper();
+        // «Задача ждёт задачу»: re-judges waiting tasks every minute — the net under status writes
+        // that bypass the model hook (services/TaskDependencyService.ts).
+        TaskDependencyService.start();
 
         if (process.env.AGENTIZ_SYNC_ENABLED === 'true') {
             this.syncTask = cron.schedule(SYNC_CRON, () => {
@@ -697,6 +704,7 @@ export class AppAgentiz extends AbstractApp {
         this.cancelVersionAnnouncement?.();
         this.cancelVersionAnnouncement = null;
         stopMachineTaskDigest();
+        TaskDependencyService.stop();
         stopWorkerFileSweeper();
         // Реестр навигации переживает наш аппликейшн: `add()` бросает на повторное имя, поэтому
         // ссылки надо снять, иначе повторный mount() в разработке зальёт консоль предупреждениями

@@ -28,6 +28,7 @@ import type { PanelPipelineBoard } from '../../lib/panel/pipelinesPanel';
 import { RunScreen, RunsScreen, type RunList } from './lib/runs';
 import { HarnessesScreen, WorkerScreen, WorkersScreen, type WorkerFleet } from './lib/workers';
 import { TaskScreen, TasksScreen, type TaskList } from './lib/tasks';
+import { ChainsScreen, type ChainGraph } from './lib/chains';
 
 /**
  * One module for the whole `/agentiz` address tree.
@@ -257,6 +258,17 @@ const AgentizApp: React.FC = () => {
         initialPriority={String(ctx.data.priority ?? '')}
         initialSearch={String(ctx.data.search ?? '')}
         priorities={(ctx.data.filters?.priorities ?? []) as string[]}
+      />
+    );
+  }
+  if (ctx.route === 'project.chains' && ctx.data?.graph && ctx.project) {
+    return (
+      <ChainsScreen
+        key={screenKey}
+        graph={ctx.data.graph as ChainGraph}
+        slug={ctx.project.slug}
+        includeFinished={ctx.data.includeFinished === true}
+        focus={typeof ctx.data.focus === 'string' ? ctx.data.focus : null}
       />
     );
   }

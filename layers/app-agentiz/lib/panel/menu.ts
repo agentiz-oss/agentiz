@@ -188,6 +188,7 @@ export async function buildAgentizMenu(req: any, match: RouteMatch | null): Prom
     items.push(
       item('agentiz-project-overview', 'Обзор', href('project.overview', p), 'dashboard', 'Проект'),
       item('agentiz-project-tasks', 'Задачи', href('project.tasks', p), 'checklist', 'Проект', badges.tasks),
+      item('agentiz-project-chains', 'Цепочки', href('project.chains', p), 'lan', 'Проект'),
       item('agentiz-project-runs', 'Запуски', href('project.runs', p), 'play_circle', 'Проект', badges.runs),
     );
 

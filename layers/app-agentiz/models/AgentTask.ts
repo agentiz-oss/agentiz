@@ -221,14 +221,32 @@ export class AgentTask extends Model<InferAttributes<AgentTask>, InferCreationAt
    * anything writing tasks that way has to emit for itself.
    */
   @AfterCreate
-  static emitWorkflowCreated(task: AgentTask): void {
-    emitAgentizEvent(AGENTIZ_TASK_CREATED, taskEventPayload(task));
+  static emitWorkflowCreated(task: AgentTask, options?: { transaction?: { afterCommit?: (fn: () => void) => void } | null }): void {
+    // Created inside a transaction (a task together with what it waits for —
+    // TaskDependencyService): a listener that looks the task up must find it **and** its edges, so
+    // the event waits for the commit. Outside a transaction this is the same immediate emit as ever.
+    const emit = () => emitAgentizEvent(AGENTIZ_TASK_CREATED, taskEventPayload(task));
+    if (options?.transaction?.afterCommit) options.transaction.afterCommit(emit);
+    else emit();
   }
 
   @AfterUpdate
   static emitWorkflowUpdated(task: AgentTask): void {
-    const changed = (task.changed() || []).filter((field) => WORKFLOW_WATCHED_FIELDS.includes(String(field)));
+    const all = (task.changed() || []).map(String);
+    // A status move may be exactly what another task waits for. Not a workflow event (see
+    // WORKFLOW_WATCHED_FIELDS) — the dependency service judges the edges and, when the last one is
+    // met, emits `agentiz.task.released` itself. Detached and lazy-imported: the model must not
+    // import a service, and a failed check is caught by the service's minute sweep.
+    if (all.includes('status')) {
+      const taskId = task.id;
+      setImmediate(() => {
+        import('../services/TaskDependencyService')
+          .then(({ TaskDependencyService }) => TaskDependencyService.onTaskChanged(taskId))
+          .catch((error) => console.error(`[AppAgentiz] dependency check after task ${taskId} changed failed:`, error));
+      });
+    }
+    const changed = all.filter((field) => WORKFLOW_WATCHED_FIELDS.includes(field));
     if (changed.length === 0) return;
-    emitAgentizEvent(AGENTIZ_TASK_UPDATED, { ...taskEventPayload(task), changed: changed.map(String) });
+    emitAgentizEvent(AGENTIZ_TASK_UPDATED, { ...taskEventPayload(task), changed });
   }
 }

@@ -5,6 +5,7 @@ import { AgentRun } from '../../models/AgentRun';
 import { AgentTask } from '../../models/AgentTask';
 import { AgentTaskComment } from '../../models/AgentTaskComment';
 import { AgentTaskService, TaskServiceError, TASK_STATUSES } from '../../services/AgentTaskService';
+import { TaskDependencyError, TaskDependencyService } from '../../services/TaskDependencyService';
 import type { AgentTaskStatus } from '../../types/agentiz';
 import { verifyRunToken } from './runToken';
 import { agentApiLevel } from './level';
@@ -79,7 +80,7 @@ async function authenticate(req: ScopedRequest, res: Response, next: NextFunctio
 }
 
 function sendError(res: Response, error: unknown) {
-  if (error instanceof AgentApiError || error instanceof TaskServiceError) {
+  if (error instanceof AgentApiError || error instanceof TaskServiceError || error instanceof TaskDependencyError) {
     return res.status(error.status).json({ error: error.message });
   }
   return res.status(500).json({ error: error instanceof Error ? error.message : String(error) });
@@ -123,6 +124,16 @@ async function projectTask(projectId: string, taskId: string): Promise<AgentTask
   // Another project's task answers exactly like a missing one: the token must not reveal it exists.
   if (!task || task.projectId !== projectId) throw new AgentApiError(404, 'Task not found');
   return task;
+}
+
+/**
+ * Who may draw the task graph: the director level. A role that thinks its task needs another one
+ * first says so in its report («Запросы директору»); it does not rewire the plan itself.
+ */
+function requireDirector(run: AgentRun, what: string): void {
+  if (agentApiLevel(run.pipelineSnapshot) !== 2) {
+    throw new AgentApiError(403, `${what}: only the director level (spec.agentApi "director") manages task dependencies`);
+  }
 }
 
 function actorFor(run: AgentRun): { id: number | null; name: string } {
@@ -206,9 +217,12 @@ export function createAgentApiRouter(): Router {
     const { projectId } = scope(req);
     const task = await projectTask(projectId, String(req.params.taskId));
     const comments = await AgentTaskComment.findAll({ where: { taskId: task.id }, order: [['createdAt', 'ASC']] });
+    const dependencies = await TaskDependencyService.list(task.id);
     res.json({
       ...taskView(task),
       description: task.description ?? '',
+      waitsFor: dependencies.waitsFor,
+      waitedBy: dependencies.waitedBy,
       comments: comments.map((comment) => ({
         id: comment.id,
         authorKind: comment.authorKind,
@@ -224,6 +238,7 @@ export function createAgentApiRouter(): Router {
     const { run, projectId } = scope(req);
     const body = (req.body ?? {}) as Record<string, unknown>;
     if (typeof body.title !== 'string' || !body.title.trim()) throw new AgentApiError(400, 'title is required');
+    if (body.waitsFor !== undefined) requireDirector(run, 'waitsFor');
     const counter = createdCounter();
     const created = counter.get(run.id) ?? 0;
     if (created >= MAX_TASKS_PER_RUN) {
@@ -238,7 +253,13 @@ export function createAgentApiRouter(): Router {
         tags: tagList(body.tags, 'tags'),
         priority: typeof body.priority === 'string' ? body.priority : undefined,
         createdBy: 'agent',
+        waitsFor: body.waitsFor,
       }, actorFor(run));
+      if (body.waitsFor !== undefined) {
+        const dependencies = await TaskDependencyService.list(String(task.id));
+        res.status(201).json({ ...task, waitsFor: dependencies.waitsFor });
+        return;
+      }
       res.status(201).json(task);
     } catch (error) {
       counter.set(run.id, created);
@@ -280,6 +301,48 @@ export function createAgentApiRouter(): Router {
 
     res.json(await AgentTaskService.update(task.id, patch, actorFor(run)));
   }));
+
+  /**
+   * The task graph. `GET /dependencies` — every task that still waits or is blocked, with what it
+   * waits for, plus the bottlenecks (awaited tasks ranked by how many they hold up); add
+   * `includeReleased=true` for history.
+   *
+   * `POST /tasks/:id/dependencies {waitsFor: [{taskId | approvalId, condition?, note?}]}` — make a
+   * task wait (condition `done` = accepted / answered, `settled` = closed in any way, `approved` =
+   * the board said «да»). An existing edge gets the new condition. A cycle is a 409.
+   * `DELETE /tasks/:id/dependencies/:awaitedTaskId` — stop waiting for one; without the last part,
+   * for everything. A task left with nothing to wait for is started (`agentiz.task.released`).
+   * Writes are director-level; every change is noted in the task's thread.
+   */
+  router.get('/dependencies', wrap(async (req, res) => {
+    const { projectId } = scope(req);
+    res.json(await TaskDependencyService.overview(projectId, { includeReleased: req.query.includeReleased === 'true' }));
+  }));
+
+  router.get('/tasks/:taskId/dependencies', wrap(async (req, res) => {
+    const { projectId } = scope(req);
+    const task = await projectTask(projectId, String(req.params.taskId));
+    res.json(await TaskDependencyService.list(task.id));
+  }));
+
+  router.post('/tasks/:taskId/dependencies', wrap(async (req, res) => {
+    const { run, projectId } = scope(req);
+    requireDirector(run, 'dependencies');
+    const task = await projectTask(projectId, String(req.params.taskId));
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const waitsFor = body.waitsFor ?? (body.taskId || body.approvalId ? [body] : undefined);
+    res.status(201).json({ waitsFor: await TaskDependencyService.add(task.id, waitsFor, actorFor(run)) });
+  }));
+
+  const removeDependency = wrap(async (req, res) => {
+    const { run, projectId } = scope(req);
+    requireDirector(run, 'dependencies');
+    const task = await projectTask(projectId, String(req.params.taskId));
+    const awaited = req.params.awaitedTaskId ? String(req.params.awaitedTaskId) : null;
+    res.json({ waitsFor: await TaskDependencyService.remove(task.id, awaited, actorFor(run)) });
+  });
+  router.delete('/tasks/:taskId/dependencies/:awaitedTaskId', removeDependency);
+  router.delete('/tasks/:taskId/dependencies', removeDependency);
 
   /**
    * Write into a task's thread. Written as an `agent` comment without a runId, so — unlike a run's

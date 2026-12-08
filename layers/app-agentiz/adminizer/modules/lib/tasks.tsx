@@ -16,6 +16,7 @@ import { MediaPreview, MediaThumb, attachmentUrl, formatBytes, isMedia, type Med
 import { ago, plural, queryParam, setQueryParam, shortId } from './format';
 import { EmptyState, Facts, Page, PageHeader } from './page';
 import { StatusBadge, statusLabel, triggerLabel } from './status';
+import { TaskDependenciesBlock, type DependencyEdgeView } from './chains';
 import { formatTokens } from './tokenUsage';
 import { cn, toast } from './ui';
 import { formatDateTime, useViewerTimezone } from './viewerTime';
@@ -170,6 +171,8 @@ export interface TaskDetails {
   workflow?: TaskWorkflow;
   /** Everything waiting on a person inside this task, from `lib/inbox/`. */
   actionRequired?: PanelInboxItem[];
+  /** «Ждёт» / «Блокирует» — services/TaskDependencyService.ts. */
+  dependencies?: { waitsFor: DependencyEdgeView[]; waitedBy: DependencyEdgeView[] } | null;
 }
 
 /** A task whose pipeline still owns it — the board keeps polling while any row is in one of these. */
@@ -1439,6 +1442,8 @@ export function TaskScreen({
             <h2 className="mb-2 text-sm font-semibold">Описание</h2>
             <p className="whitespace-pre-line text-sm text-muted-foreground">{task.description || 'Без описания.'}</p>
           </div>
+
+          <TaskDependenciesBlock dependencies={details.dependencies} slug={slug} taskId={task.id} />
 
           <Separator />
 

@@ -21,6 +21,7 @@ export type RouteName =
   | 'project.overview'
   | 'project.tasks'
   | 'project.task'
+  | 'project.chains'
   | 'project.runs'
   | 'project.run'
   | 'project.pipelines'
@@ -57,6 +58,7 @@ export const ROUTES: ReadonlyArray<readonly [RouteName, string]> = [
   ['project.overview', '/projects/:slug'],
   ['project.tasks', '/projects/:slug/tasks'],
   ['project.task', '/projects/:slug/tasks/:taskId'],
+  ['project.chains', '/projects/:slug/chains'],
   ['project.runs', '/projects/:slug/runs'],
   ['project.run', '/projects/:slug/runs/:runId'],
   ['project.pipelines', '/projects/:slug/pipelines'],
