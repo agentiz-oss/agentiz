@@ -21,6 +21,18 @@
   [`docs/README.md`](docs/README.md) — that index is the only way anybody finds it. Short bullets
   about invariants stay **here**, in these notes; `docs/guides/` is for the long form that would
   drown them.
+- **Neighbouring branches and worktrees are merged, not forgotten.** Several sessions work here at
+  once, each in its own branch or worktree, and finished work has repeatedly stayed behind in them —
+  committed but never pushed, or pushed to a branch nobody merged. At the start of a piece of work
+  and again before every push to `main`: `git fetch origin && git worktree list`,
+  `git branch -a --no-merged origin/main`, `git log --oneline origin/main..main` (a local `main`
+  ahead of the remote — `/prj/agentiz` itself usually is), and `git submodule status` plus the same
+  checks inside `mobile-client` and the `local_modules/*` submodules. Try to merge each of them into
+  `main` — cherry-pick or rebase onto `origin/main` in a separate worktree, never by resetting
+  somebody's checkout — run `npm run build` and the affected tests, and push them together with your
+  own work; after pushing a submodule, bump its pin here. What does not merge cleanly, does not
+  build, or is **uncommitted** work of another session is not dropped and not committed on its
+  behalf: list it in your report (where, which commits, why left) so a person decides.
 - Run the server with `npm run dev` (TSX).
 - Run `npm run build` after TypeScript changes.
 - Local application layers: `layers/app-agentiz` (core), `layers/app-agentiz-gitlab-integration`,
