@@ -23,6 +23,7 @@ import { AgentRun } from '../models/AgentRun';
 import { AgentRunJob } from '../models/AgentRunJob';
 import { AgentTask } from '../models/AgentTask';
 import { AgentWorkspaceProposal } from '../models/AgentWorkspaceProposal';
+import { AgentWorker } from '../models/AgentWorker';
 import { AgentJobReaperService } from './AgentJobReaperService';
 
 /**
@@ -105,6 +106,30 @@ describe('AgentJobReaperService workspace recovery', () => {
     expect((await task.reload()).status).toBe('waiting_review');
     const activity = await AgentActivity.findOne({ where: { proposalId: proposal.id } });
     expect(activity).toMatchObject({ type: 'proposal.reset_failed' });
+  });
+
+  it('keeps waiting while the owning worker is online but every slot is busy', async () => {
+    await AgentWorker.create({ id: 'worker-1', name: 'w1', tokenHash: 'x', status: 'active', lastSeenAt: new Date() } as any);
+    await proposal.update({ status: 'apply_queued' });
+    const push = await AgentRunJob.create({
+      runId: run.id, projectId: proposal.projectId, jobKind: 'workspace_commit_push', proposalId: proposal.id,
+      status: 'queued', priority: 50, attempt: 0, workerId: null, requiredWorkerId: 'worker-1',
+      snapshot: { proposal: { id: proposal.id, revision: 1 } }, result: null, lastError: null,
+    } as any);
+    const longStage = await AgentRunJob.create({
+      runId: run.id, projectId: proposal.projectId, jobKind: 'pipeline', status: 'running',
+      priority: 50, attempt: 1, workerId: 'worker-1', requiredWorkerId: null,
+      lockedUntil: new Date(Date.now() + 60_000), snapshot: {}, result: null, lastError: null,
+    } as any);
+
+    expect((await AgentJobReaperService.sweepOnce()).recoveredProposals).toBe(0);
+    expect((await proposal.reload()).status).toBe('apply_queued');
+    expect((await push.reload()).status).toBe('queued');
+
+    // Once the slot frees up and the job still sits unclaimed, the usual reopening applies.
+    await longStage.update({ status: 'succeeded', lockedUntil: null });
+    expect((await AgentJobReaperService.sweepOnce()).recoveredProposals).toBe(1);
+    expect((await proposal.reload()).status).toBe('push_failed');
   });
 
   it('keeps its hands off an action job that is being retried through the lease path', async () => {

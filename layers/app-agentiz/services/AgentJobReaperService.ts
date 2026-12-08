@@ -6,6 +6,7 @@ import { AgentPipelineService } from './AgentPipelineService';
 import { AgentRunInteractionService } from './AgentRunInteractionService';
 import { ActivityService } from './ActivityService';
 import { AgentWorkspaceProposal } from '../models/AgentWorkspaceProposal';
+import { AgentWorker } from '../models/AgentWorker';
 import { AgentWorkspaceProposalService } from './AgentWorkspaceProposalService';
 
 /** How often the sweep runs. */
@@ -17,7 +18,9 @@ const RETRY_BACKOFF_MS = Number(process.env.AGENTIZ_JOB_RETRY_BACKOFF_MS ?? 30_0
 /** How long an approve/reject may sit in a queue no worker is emptying before the decision reopens. */
 const ACTION_TIMEOUT_MS = Number(process.env.AGENTIZ_PROPOSAL_ACTION_TIMEOUT_MS ?? 15 * 60_000);
 /** Grace after a run ends before its proposal counts as stranded, so this never races the result. */
-const STRANDED_GRACE_MS = Number(process.env.AGENTIZ_PROPOSAL_STRANDED_GRACE_MS ?? 2 * 60_000);
+/** How long an unclaimed git action may wait behind a busy-but-online owner before it is reopened. */
+const BUSY_WAIT_MAX_MS = Number(process.env.AGENTIZ_PROPOSAL_BUSY_WAIT_MAX_MS ?? 3 * 60 * 60_000);
+const STRANDED_GRACE_MS =Number(process.env.AGENTIZ_PROPOSAL_STRANDED_GRACE_MS ?? 2 * 60_000);
 
 /**
  * Returns abandoned jobs to the queue.
@@ -199,6 +202,7 @@ export class AgentJobReaperService {
     // failed status once its attempts are spent. Only a job still sitting at attempt 0 is stuck.
     if (job && !(['queued', 'released'].includes(job.status) && job.attempt === 0)) return false;
     if (job && job.createdAt.getTime() > now - ACTION_TIMEOUT_MS) return false;
+    if (job && await this.ownerBusyButAlive(proposal.workerId, job.createdAt.getTime(), now)) return false;
     const minutes = Math.round(ACTION_TIMEOUT_MS / 60_000);
     const reason = job
       ? `No worker claimed ${jobKind} within ${minutes} min (worker ${proposal.workerId} offline, paused or revoked)`
@@ -224,6 +228,21 @@ export class AgentJobReaperService {
       data: { revision: proposal.revision, errorMessage: reason, workspacePath: proposal.workspacePath },
     });
     return true;
+  }
+
+  /**
+   * A worker whose every slot is running a long agent stage polls for nothing until one finishes,
+   * so its git action job sits at attempt 0 although the machine is fine. Reopening the decision
+   * then is worse than waiting: the directory stays reserved and every later run on it fails.
+   * Keep waiting while the owner is active, still polling and holding jobs — up to a ceiling, so a
+   * worker that is wedged on a stuck job still surfaces.
+   */
+  private static async ownerBusyButAlive(workerId: string | null, queuedAt: number, now: number): Promise<boolean> {
+    if (!workerId || queuedAt < now - BUSY_WAIT_MAX_MS) return false;
+    const worker = await AgentWorker.findByPk(workerId);
+    if (!worker || worker.status !== 'active' || worker.contactState(new Date(now)) !== 'online') return false;
+    const busy = await AgentRunJob.count({ where: { workerId, status: { [Op.in]: ['leased', 'running'] } } });
+    return busy > 0;
   }
 
   /**
