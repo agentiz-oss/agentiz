@@ -132,6 +132,21 @@ export class AgentWorker extends Model<InferAttributes<AgentWorker>, InferCreati
   @Column({ type: DataType.JSONB, allowNull: true })
   declare gitPushRoots: string[] | null;
 
+  /**
+   * Where agent directories on this machine are supposed to live (`lib/workspaceRoots.ts`). A
+   * directory outside every root still runs — that is the pre-existing behaviour — but is named in
+   * a warning, so scattered directories show up in the run log and the panel rather than on a disk.
+   * Says nothing about push: that grant stays `gitPushRoots`, because it is about credentials.
+   */
+  @AdminizerField({
+    title: 'Workspace roots',
+    type: 'jsoneditor',
+    tooltip: 'Absolute directories agent workspaces on this machine live under, e.g. ["/prj/smm-agent-worker"]. A pipeline directory outside them works but is reported as a warning.',
+    views: { list: false, add: false, edit: true },
+  })
+  @Column({ type: DataType.JSONB, allowNull: true })
+  declare workspaceRoots: string[] | null;
+
   @AdminizerField({
     title: 'Manual executors',
     type: 'jsoneditor',

@@ -33,7 +33,8 @@ Filtering happens on the server, inside the claim query. A worker is offered a j
 - the job is not pinned to a different worker;
 - it is below its *maximum concurrent jobs*;
 - it is inside its own working hours;
-- the subscription behind the job's agent is not exhausted and the agent is logged in.
+- the subscription behind the job's agent is not exhausted and the agent is logged in;
+- the worker directory the job works in is not in use by another job.
 
 A job nobody may take stays queued. When the reason is something a person must fix — an agent
 logged out on every worker — the run says so in its log and in the inbox.
@@ -53,10 +54,35 @@ machine. Declare it on the worker's card (**Folders** tab) with a key and an abs
 pipelines then refer to the key. A declaration may be bound to a project, and then only that
 project's pipelines may use the directory — by key or by path.
 
+**Workspace roots** say where such directories are supposed to live on that machine — for example
+`/prj/agents`. Declare them on the same tab, or with
+`agentiz.manageWorker {"operation":"setWorkspaceRoots","workerId":…,"workspaceRoots":["/prj/agents"]}`
+(the call replaces the whole list). A directory outside every root still works, but each run in it
+writes a warning to its log and the **Folders** tab marks it, so directories do not end up
+scattered across the disk. Roots grant nothing by themselves; push rights are separate (below).
+
+The server alone decides who is in a directory: while one job works there, every other job for
+the same directory stays queued, and the next one is handed out the moment the previous one
+reports. The worker takes no lock of its own. The **Folders** tab shows, for every directory, whether a
+job is working in it right now, how many jobs are waiting behind it and whether a proposal holds it.
+
 While a run's result waits for review the directory is *reserved*: further runs there wait until
 the change is approved, rejected or released. Rejecting or releasing never destroys work — the
 directory is stashed (`git stash push -u`) before it is reset, and the stash commit is recorded on
 the proposal.
+
+With `source.workspace.perTask: true` in a pipeline, every task gets its **own** directory: on the
+task's first run the worker clones the named directory into `<root>/<key>--<task id>` (the worker
+needs workspace roots for that), later runs of the same task reuse it, and tasks of one role no
+longer wait for each other. Once the pull request opened from it (`finalAction.openPullRequest`) is
+merged, the server asks the worker to delete the directory. The worker refuses — and the directory
+stays — if it holds anything that was not pushed: uncommitted changes, a stash, or a commit no remote
+branch contains. A pull request closed without merging leaves the directory alone.
+
+A push or reset that fails for a reason that passes by itself — the network, a 5xx from the Git
+host — is retried automatically (after 30 seconds, 2 minutes and 10 minutes) while the directory
+stays reserved. Only a failure that needs a decision, such as a conflict with the remote branch or
+the retries running out, turns into **push failed** and waits for a person.
 
 ## Push rights
 

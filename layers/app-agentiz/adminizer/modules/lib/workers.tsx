@@ -75,6 +75,7 @@ export interface WorkerRow {
   allowedRepositoryIds?: string[] | null;
   workspaces?: WorkerWorkspace[] | null;
   gitPushRoots?: string[] | null;
+  workspaceRoots?: string[] | null;
   manualExecutors?: WorkerExecutor[] | null;
   maxConcurrentJobs?: number | null;
   activeHours?: { timezone?: string; windows?: Array<{ days?: string[]; start?: string; end?: string }> } | null;
@@ -1024,6 +1025,7 @@ export function WorkerScreen({ initial, workerId }: { initial: WorkerFleet; work
           busy={busy}
           readOnly={readOnly || revoked}
           onSave={(workspaces) => act('setWorkerWorkspaces', { workspaces }, 'Папки сохранены')}
+          onSaveRoots={(workspaceRoots) => act('setWorkerWorkspaceRoots', { workspaceRoots }, 'Корни сохранены')}
         />
       )}
 
@@ -1153,12 +1155,13 @@ function ExecutorsTab({ worker, busy, readOnly, onSave }: {
  * *or* by the bare path. Left shared it behaves as it always did, which is why «общая» is the
  * default and not an oversight.
  */
-function WorkspacesTab({ worker, projects, busy, readOnly, onSave }: {
+function WorkspacesTab({ worker, projects, busy, readOnly, onSave, onSaveRoots }: {
   worker: WorkerRow;
   projects: Array<{ id: string; name: string }>;
   busy: boolean;
   readOnly: boolean;
   onSave: (workspaces: WorkerWorkspace[]) => void;
+  onSaveRoots: (roots: string[]) => void;
 }) {
   const workspaces = worker.workspaces ?? [];
   const [key, setKey] = React.useState('');
@@ -1194,6 +1197,8 @@ function WorkspacesTab({ worker, projects, busy, readOnly, onSave }: {
 
   return (
     <div className="space-y-4">
+      <WorkspaceRootsSection worker={worker} busy={busy} readOnly={readOnly} onSave={onSaveRoots} />
+      <WorkspaceOccupancySection worker={worker} />
       {workspaces.length === 0 ? (
         <EmptyState
           title="Папок не объявлено"
@@ -1260,6 +1265,157 @@ function WorkspacesTab({ worker, projects, busy, readOnly, onSave }: {
           </p>
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Where agent directories on this machine belong. Grants nothing — push stays on the «Git» tab — a
+ * directory outside every root still runs, and is named in a warning on the run and below.
+ */
+function WorkspaceRootsSection({ worker, busy, readOnly, onSave }: {
+  worker: WorkerRow;
+  busy: boolean;
+  readOnly: boolean;
+  onSave: (roots: string[]) => void;
+}) {
+  const roots = worker.workspaceRoots ?? [];
+  const [draft, setDraft] = React.useState('');
+  const value = draft.trim();
+  return (
+    <div className="rounded-lg border p-4">
+      <h2 className="text-sm font-semibold">Корни воркспейсов</h2>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Где на этой машине должны лежать папки агентов. Папка вне корней пока работает, но запуск и этот экран
+        предупреждают о ней — так папки не расползаются по диску.
+      </p>
+      <div className="mt-3">
+        {roots.length === 0 ? (
+          <p className="text-sm text-muted-foreground">Корни не объявлены — каждая папка помечается предупреждением.</p>
+        ) : (
+          <Chips
+            busy={busy}
+            items={roots.map((root) => ({ id: root, label: root, hint: 'и всё внутри' }))}
+            onRemove={readOnly ? undefined : (root) => onSave(roots.filter((item) => item !== root))}
+          />
+        )}
+      </div>
+      {!readOnly && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Input value={draft} onChange={(event: any) => setDraft(event.target.value)} placeholder="/prj/agents" className="h-8 w-80" />
+          <Button
+            size="sm"
+            disabled={busy || !value.startsWith('/') || value === '/'}
+            onClick={() => { onSave(Array.from(new Set([...roots, value]))); setDraft(''); }}
+          >
+            Добавить корень
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface WorkspaceOccupancyRow {
+  path: string;
+  key: string | null;
+  root: string | null;
+  warning: string | null;
+  busy: { jobId: string; jobKind: string; status: string; runId: string; since: string } | null;
+  reserved: {
+    proposalId: string; status: string; taskId: string; taskTitle: string | null;
+    latestRunId: string; lastError: string | null; since: string;
+  } | null;
+  waiting: number;
+  taskWorkspace: { taskId: string; status: string; pullRequestUrl: string | null; basePath: string; lastError: string | null } | null;
+}
+
+const TASK_WORKSPACE_LABEL: Record<string, string> = {
+  active: 'папка задачи — удалится после слияния PR',
+  removal_queued: 'PR слит — папка удаляется',
+  remove_failed: 'PR слит, но папка не удалена',
+};
+
+/** A reservation in one of these is waiting on a person — the case the row is red for. */
+const FAILED_RESERVATIONS = new Set(['push_failed', 'reset_failed']);
+
+const JOB_KIND_LABEL: Record<string, string> = {
+  pipeline: 'работает агент',
+  workspace_commit_push: 'идёт push',
+  workspace_reset: 'идёт сброс папки',
+};
+
+/**
+ * Who is in each directory right now. «Занята» ends by itself when the job reports; «в резерве» ends
+ * only with a decision on the proposal — the state that used to stop a role for hours unnoticed.
+ */
+function WorkspaceOccupancySection({ worker }: { worker: WorkerRow }) {
+  const [rows, setRows] = React.useState<WorkspaceOccupancyRow[] | null>(null);
+  const load = React.useCallback(async () => {
+    try {
+      const response = await axios.get(API, { params: { _method: 'getWorkerWorkspaces', workerId: worker.id } });
+      setRows(response.data?.data ?? []);
+    } catch {
+      setRows([]);
+    }
+  }, [worker.id]);
+  // Re-read whenever the fleet poll brings a new version of this worker (roots edited, jobs moved).
+  React.useEffect(() => { void load(); }, [load, worker.activeJobs, worker.workspaceRoots?.join('|'), worker.workspaces?.length]);
+  React.useEffect(() => {
+    const timer = window.setInterval((): void => { void load(); }, 15_000);
+    return (): void => { window.clearInterval(timer); };
+  }, [load]);
+
+  if (rows === null) return null;
+  if (rows.length === 0) {
+    return <p className="text-sm text-muted-foreground">Ни одна папка этой машины сейчас не занята и не в резерве.</p>;
+  }
+  return (
+    <div className="rounded-lg border">
+      <h2 className="border-b px-4 py-2.5 text-sm font-semibold">Кто держит папки</h2>
+      <ul className="divide-y">
+        {rows.map((row) => (
+          <li key={row.path} className="space-y-1 px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="min-w-0 flex-1 truncate font-mono text-xs">{row.path}</span>
+              {row.key && <span className="font-mono text-xs text-muted-foreground">{row.key}</span>}
+              {row.busy ? (
+                <a className="text-xs underline" href={`${PREFIX}/agentiz-runs?runId=${encodeURIComponent(row.busy.runId)}`}>
+                  занята: {JOB_KIND_LABEL[row.busy.jobKind] ?? row.busy.jobKind} · {ago(row.busy.since)}
+                </a>
+              ) : (
+                <span className="text-xs text-muted-foreground">свободна</span>
+              )}
+              {row.waiting > 0 && (
+                <span className="text-xs text-muted-foreground">в очереди: {row.waiting}</span>
+              )}
+            </div>
+            {row.reserved && (
+              <div className={cn('text-xs', FAILED_RESERVATIONS.has(row.reserved.status) ? 'text-destructive' : 'text-muted-foreground')}>
+                в резерве у задачи «{row.reserved.taskTitle ?? row.reserved.taskId}» ({row.reserved.status}, {ago(row.reserved.since)})
+                {' · '}
+                <a className="underline" href={`${PREFIX}/agentiz-runs?runId=${encodeURIComponent(row.reserved.latestRunId)}`}>решить на экране запуска</a>
+                {row.reserved.lastError && <span className="block truncate">{row.reserved.lastError}</span>}
+              </div>
+            )}
+            {row.taskWorkspace && (
+              <div className="text-xs text-muted-foreground">
+                {TASK_WORKSPACE_LABEL[row.taskWorkspace.status] ?? row.taskWorkspace.status}
+                {row.taskWorkspace.pullRequestUrl && (
+                  <>{' · '}<a className="underline" href={row.taskWorkspace.pullRequestUrl} target="_blank" rel="noreferrer">PR</a></>
+                )}
+                {row.taskWorkspace.lastError && <span className="block truncate text-destructive">{row.taskWorkspace.lastError}</span>}
+              </div>
+            )}
+            {row.warning && (
+              <div className="flex items-start gap-1.5 text-xs text-warning">
+                <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                <span>{row.warning}</span>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

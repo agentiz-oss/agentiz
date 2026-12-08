@@ -29,6 +29,8 @@ import { AgentWorkerRegistryService } from './AgentWorkerRegistryService';
 import type { AgentWorker } from '../models/AgentWorker';
 import { AgentRunInteractionService, InteractionError } from './AgentRunInteractionService';
 import { AgentWorkspaceProposal } from '../models/AgentWorkspaceProposal';
+import { AgentTaskWorkspace } from '../models/AgentTaskWorkspace';
+import { AgentTaskWorkspaceService } from './AgentTaskWorkspaceService';
 import { AgentWorkspaceProposalService } from './AgentWorkspaceProposalService';
 import { ActivityService } from './ActivityService';
 
@@ -99,6 +101,12 @@ type WorkerResult = {
    */
   preexistingStash?: { stashSha?: string | null; stashMessage?: string | null };
   workspaceUntouched?: boolean;
+  /**
+   * The worker's reading of a failed *action* job: `transient` = the cause goes away by itself (a
+   * dropped connection, a 5xx from the Git host, a directory still being handed over). Absent on
+   * an older worker, which keeps the pre-existing behaviour: every failure is a person's problem.
+   */
+  errorClass?: 'transient' | null;
   diffStats?: { files?: number; insertions?: number; deletions?: number };
   stageOutputs?: Array<{
     executionId: string;
@@ -117,6 +125,12 @@ export class WorkerApiError extends Error {
     super(message);
   }
 }
+
+/**
+ * Pauses before re-running an action job that failed transiently; the length is the retry budget.
+ * Short first, because the commonest cause is a handover of the directory that lasts a second.
+ */
+const TRANSIENT_ACTION_RETRY_DELAYS_MS = [30_000, 2 * 60_000, 10 * 60_000] as const;
 
 function hashToken(token: string): string {
   return createHash('sha256').update(token).digest('hex');
@@ -325,6 +339,9 @@ export class AgentWorkerApiService {
 
     await this.recordRecoveredStash(job, payload);
 
+    if (job.jobKind === 'workspace_remove') {
+      return AgentTaskWorkspaceService.applyRemoveResult(job, payload);
+    }
     if (job.jobKind !== 'pipeline') {
       return this.applyWorkspaceActionResult(job, payload);
     }
@@ -681,6 +698,9 @@ export class AgentWorkerApiService {
         await AgentRun.update({ commitSha: payload.commitSha }, { where: { id: proposal.latestRunId } });
         await AgentRunDiff.update({ appliedAt: new Date(), appliedCommitSha: payload.commitSha }, { where: { id: proposal.latestDiffId } });
         await AgentTask.update({ status: 'done' }, { where: { id: proposal.taskId } });
+        // What the removal after the merge compares HEAD with; a no-op for a shared directory.
+        await AgentTaskWorkspace.update({ pushedCommitSha: payload.commitSha },
+          { where: { workerId: proposal.workerId, path: proposal.workspacePath } });
         await ActivityService.record({
           type: 'proposal.pushed',
           projectId: proposal.projectId,
@@ -715,6 +735,10 @@ export class AgentWorkerApiService {
       await job.update({ status: 'succeeded', result: payload as unknown as Record<string, unknown>, lockedUntil: null, lastError: null });
     } else {
       const message = payload.errorMessage ?? payload.summary ?? `${job.jobKind} failed`;
+      if (payload.status === 'failed' && payload.errorClass === 'transient'
+        && job.transientRetries < TRANSIENT_ACTION_RETRY_DELAYS_MS.length) {
+        return this.retryTransientAction(job, proposal, payload, message, expectedKind);
+      }
       const failedStatus = job.jobKind === 'workspace_commit_push' ? 'push_failed' : 'reset_failed';
       await proposal.update({ status: failedStatus, lastError: message });
       await job.update({ status: payload.status === 'cancelled' ? 'cancelled' : 'failed', result: payload as unknown as Record<string, unknown>, lockedUntil: null, lastError: message });
@@ -731,6 +755,46 @@ export class AgentWorkerApiService {
       });
     }
     return { schemaVersion: SCHEMA_VERSION, deduplicated: false, terminalRunStatus: null, proposalStatus: (await proposal.reload()).status };
+  }
+
+  /**
+   * A delivery that failed for a reason that passes by itself goes back into the queue instead of
+   * to a person. `push_failed` holds the directory until somebody presses a button, and at night
+   * that was hours of a role standing still over a dropped connection (smm-director, 2026-12-07).
+   *
+   * The same job row is re-queued rather than a new one created: `enqueueAction` finds it as the
+   * live job of this proposal, so a person deciding again meanwhile cannot queue a second push.
+   * `attempt` is *not* refunded — the reaper reads `attempt === 0` as "no worker ever took it" and
+   * would reopen the decision as unclaimed. Once `transientRetries` is spent the next failure goes
+   * the ordinary way, to `push_failed` with the last error.
+   */
+  private static async retryTransientAction(
+    job: AgentRunJob,
+    proposal: AgentWorkspaceProposal,
+    payload: WorkerResult,
+    message: string,
+    queuedStatus: 'apply_queued' | 'reset_queued',
+  ): Promise<Record<string, unknown>> {
+    const delay = TRANSIENT_ACTION_RETRY_DELAYS_MS[job.transientRetries];
+    const retryAt = datePlus(delay);
+    const retry = job.transientRetries + 1;
+    await job.update({
+      status: 'queued',
+      workerId: null,
+      leaseTokenHash: null,
+      lockedUntil: null,
+      availableAt: retryAt,
+      transientRetries: retry,
+      result: payload as unknown as Record<string, unknown>,
+      lastError: message,
+    });
+    await proposal.update({ status: queuedStatus, lastError: message });
+    const what = job.jobKind === 'workspace_commit_push' ? 'Push' : 'Сброс папки';
+    await AgentPipelineService.log(proposal.latestRunId, proposal.projectId, null, 'warn',
+      `${what} не удался по временной причине — повтор ${retry}/${TRANSIENT_ACTION_RETRY_DELAYS_MS.length}`
+      + ` через ${Math.round(delay / 1000)} с: ${message.slice(0, 300)}`,
+      { jobId: job.id, proposalId: proposal.id, retryAt: retryAt.toISOString() });
+    return { schemaVersion: SCHEMA_VERSION, deduplicated: false, terminalRunStatus: null, proposalStatus: queuedStatus, retryAt: retryAt.toISOString() };
   }
 
   /**

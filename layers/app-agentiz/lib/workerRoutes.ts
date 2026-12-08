@@ -8,6 +8,8 @@ import { maskWorkerForUI } from './secrets';
 import { guardGlobal, requirePanelUser } from './access/panelGuard';
 import { GLOBAL_TOKENS } from './access/tokens';
 import { legacyRedirect } from './panel/legacyRedirect';
+import { AgentWorker } from '../models/AgentWorker';
+import { workerWorkspaceOccupancy } from './workspaceOccupancy';
 
 function str(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -55,6 +57,15 @@ export const workerRoutes: AdminizerRouteMiddleware[] = [
       // cross-worker subscription list for the separate section on the same page.
       if (method === 'getCapacity') {
         return res.json({ data: await workerCapacity() });
+      }
+
+      // Who holds each directory of one machine — the same assembly MCP agentiz.workerDetails answers.
+      if (method === 'getWorkerWorkspaces') {
+        const workerId = str(req.query.workerId);
+        if (!workerId) return res.status(400).json({ message: 'workerId is required' });
+        const worker = await AgentWorker.findByPk(workerId);
+        if (!worker) return res.status(404).json({ message: 'Worker not found' });
+        return res.json({ data: await workerWorkspaceOccupancy(worker) });
       }
 
       // Sample series for the usage chart of one worker × harness.
@@ -160,7 +171,7 @@ export const workerRoutes: AdminizerRouteMiddleware[] = [
         if (method === 'pauseWorker' || method === 'resumeWorker' || method === 'revokeWorker'
           || method === 'deleteWorker' || method === 'rotateWorkerToken' || method === 'setWorkerProjects'
           || method === 'setWorkerRepositories' || method === 'setWorkerWorkspaces'
-          || method === 'setWorkerGitPushRoots' || method === 'setWorkerManualExecutors') {
+          || method === 'setWorkerGitPushRoots' || method === 'setWorkerWorkspaceRoots' || method === 'setWorkerManualExecutors') {
           const workerId = str(req.body?.workerId);
           if (!workerId) return res.status(400).json({ message: 'workerId is required' });
           const reason = typeof req.body?.reason === 'string' ? req.body.reason : null;
@@ -176,6 +187,11 @@ export const workerRoutes: AdminizerRouteMiddleware[] = [
             if (method === 'setWorkerGitPushRoots') {
               const roots = Array.isArray(req.body?.gitPushRoots) ? req.body.gitPushRoots.map((item: unknown) => String(item)) : [];
               const worker = await AgentWorkerRegistryService.setGitPushRoots(workerId, roots);
+              return res.json({ data: maskWorkerForUI(worker) });
+            }
+            if (method === 'setWorkerWorkspaceRoots') {
+              const roots = Array.isArray(req.body?.workspaceRoots) ? req.body.workspaceRoots.map((item: unknown) => String(item)) : [];
+              const worker = await AgentWorkerRegistryService.setWorkspaceRoots(workerId, roots);
               return res.json({ data: maskWorkerForUI(worker) });
             }
             if (method === 'setWorkerManualExecutors') {

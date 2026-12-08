@@ -181,6 +181,11 @@
               "default": false,
               "description": "Only meaningful with path: create the directory if it does not exist, instead of failing. Ignored (and rejected) with workspaceKey."
             },
+            "perTask": {
+              "type": "boolean",
+              "default": false,
+              "description": "Give every task its own directory instead of sharing the named one: on the task's first run the worker clones the named directory (by workspaceKey or path) into <worker workspace root>/<key>--<task id>, every later run of the task reuses it, and the server removes it once the pull request opened from it is merged. Needs workspaceRoots on the worker. Absent/false = the named directory itself, as before the field existed."
+            },
             "stashDirty": {
               "type": "boolean",
               "default": true,

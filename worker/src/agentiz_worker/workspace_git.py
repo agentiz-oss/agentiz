@@ -7,19 +7,41 @@ uses. No command uses a shell, force push, or ``git clean -x``.
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
-from typing import Any, Iterator
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 
 class WorkspaceGitError(RuntimeError):
     pass
+
+
+_TRANSIENT_GIT_PATTERNS = (
+    "could not resolve host", "connection timed out", "connection reset", "connection refused",
+    "operation timed out", "timed out after", "the remote end hung up", "early eof", "rpc failed",
+    "unable to access", "could not read from remote repository", "temporary failure in name resolution",
+    "the requested url returned error: 5", "http 5", "gnutls", "ssl_read", "tls connection",
+    "network is unreachable", "no route to host", "already in use by another worker process",
+)
+
+
+def is_transient_error(error: BaseException | str) -> bool:
+    """Whether a failed delivery is worth repeating later rather than asking a person.
+
+    Only causes that pass by themselves: the network, the Git host's 5xx, a directory still being
+    handed over. Everything about *content* — a rebase conflict, a tree that changed after review, a
+    marker of another proposal — stays permanent, because repeating it would only repeat the refusal.
+    The server reads the answer as `errorClass: "transient"` and decides how many times to retry.
+    """
+    text = str(error).lower()
+    if "conflicts with it" in text or "tree changed" in text or "marker" in text:
+        return False
+    return any(pattern in text for pattern in _TRANSIENT_GIT_PATTERNS)
 
 
 def _git(repo: Path, args: list[str], check: bool = True) -> str:
@@ -95,20 +117,17 @@ def _remove_marker(root: Path) -> None:
     path.unlink(missing_ok=True)
 
 
-@contextmanager
-def workspace_lock(path: Path) -> Iterator[Path]:
-    root_text = _git(path, ["rev-parse", "--show-toplevel"])
-    root = Path(root_text).resolve()
-    lock_path = Path(_git(root, ["rev-parse", "--git-path", "agentiz-workspace.lock"]))
-    if not lock_path.is_absolute():
-        lock_path = root / lock_path
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+") as handle:
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise WorkspaceGitError(f"Workspace {root} is already in use by another worker process") from error
-        yield root
+def _workspace_root(path: Path) -> Path:
+    """The checkout's top level. Deliberately *not* a lock.
+
+    Who is in a directory is decided by the server alone: the claim keeps a second job of the same
+    directory queued while the first is `leased`/`running` (`AgentRunJob.workspaceKey`), and a job
+    reports its result only after it has stopped touching the directory. The `flock` this used to
+    take could outlive the server's "done" by the second the process needed to leave, and the push
+    that very result queued failed in that second as `push_failed`, holding the directory until a
+    person released it (smm-director, 2026-12-07/08).
+    """
+    return Path(_git(path, ["rev-parse", "--show-toplevel"])).resolve()
 
 
 def _recover_stale_marker(root: Path, proposal_id: str | None, allow_stale: bool,
@@ -143,6 +162,16 @@ def _recover_stale_marker(root: Path, proposal_id: str | None, allow_stale: bool
         return marker
     if not allow_stale:
         raise WorkspaceGitError(f"Workspace is reserved by proposal {marker.get('proposalId')}")
+    if marker.get("actionCompleted"):
+        # The previous proposal finished on disk (pushed, or reset and stashed). Its marker is left
+        # in place on purpose until now: it is what makes a re-sent push idempotent while the server
+        # has not acknowledged it, and removing it right after the result raced the next job's
+        # preflight writing a marker of its own. The server saying nobody holds the directory
+        # (`allow_stale`) is the acknowledgement. There is nothing of anybody's to keep, and the abandoned-commits path below would be
+        # actively wrong: after a push to the current branch HEAD *is* the delivered commit, and
+        # resetting to the marker's base would roll the checkout back behind its own remote.
+        _remove_marker(root)
+        return None
     stale_id = str(marker.get("proposalId") or "unknown")
     stash = _stash_workspace(root, {"id": marker.get("proposalId"), "revision": marker.get("revision")})
     # The commits too, and for the same reason the reset does it: a stash covers the working tree
@@ -160,21 +189,20 @@ def _recover_stale_marker(root: Path, proposal_id: str | None, allow_stale: bool
     return None
 
 
-@contextmanager
 def guard_workspace(path: Path, proposal_id: str | None = None, allow_stale_marker: bool = False,
-                    report: dict[str, Any] | None = None) -> Iterator[Path]:
-    """Lock a Git workspace for one process and enforce any persistent proposal marker.
+                    report: dict[str, Any] | None = None) -> Path:
+    """Enforce any persistent proposal marker of a Git workspace and return its top level.
 
-    Non-Git prepared directories keep their historical behaviour and simply pass through.
+    Takes no lock — see `_workspace_root`. Non-Git prepared directories keep their historical
+    behaviour and simply pass through.
     """
     probe = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(path), text=True,
                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
     if probe.returncode:
-        yield path
-        return
-    with workspace_lock(Path(probe.stdout.strip())) as root:
-        _recover_stale_marker(root, proposal_id, allow_stale_marker, report)
-        yield root
+        return path
+    root = _workspace_root(Path(probe.stdout.strip()))
+    _recover_stale_marker(root, proposal_id, allow_stale_marker, report)
+    return root
 
 
 def _ls_remote(root: Path, remote: str, branch: str) -> str | None:
@@ -270,14 +298,6 @@ def record_tree(root: Path, marker: dict[str, Any], tree_sha: str, revision: int
     _save_marker(root, marker)
 
 
-def finalize_action(path: Path, proposal_id: str) -> None:
-    """Drop the durable marker only after Agentiz acknowledged the terminal action result."""
-    root = Path(_git(path, ["rev-parse", "--show-toplevel"])).resolve()
-    marker = _load_marker(root)
-    if marker and marker.get("proposalId") == proposal_id and marker.get("actionCompleted"):
-        _remove_marker(root)
-
-
 def _stash_identity(root: Path) -> list[str]:
     """`git stash` writes commit objects, so it needs an identity the plain reset never did.
 
@@ -362,148 +382,238 @@ def _rebase_onto_remote(root: Path, remote: str, branch: str) -> str:
 
 
 def run_action(path: Path, job_kind: str, proposal: dict[str, Any], repository: dict[str, Any] | None) -> dict[str, Any]:
-    with workspace_lock(path) as root:
-        # A reset that cannot run is a reservation that cannot be released, so every check below
-        # asks whether it applies to a *reset* before it refuses one. A reset is local, reversible
-        # and idempotent: it pushes nothing, it stashes before it touches anything, and being asked
-        # to release a directory this proposal no longer holds is a success, not a conflict.
-        try:
-            marker = _load_marker(root)
-        except WorkspaceGitError:
-            if job_kind != "workspace_reset":
-                raise
-            marker = None
-        if not marker or marker.get("proposalId") != proposal.get("id"):
-            if job_kind == "workspace_reset":
-                return {"summary": "Workspace is no longer held by this proposal; nothing to reset",
-                        "stashSha": None, "stashMessage": None, "abandonedRef": None}
-            raise WorkspaceGitError("Workspace proposal marker is missing or belongs to another proposal")
+    root = _workspace_root(path)
+    # A reset that cannot run is a reservation that cannot be released, so every check below
+    # asks whether it applies to a *reset* before it refuses one. A reset is local, reversible
+    # and idempotent: it pushes nothing, it stashes before it touches anything, and being asked
+    # to release a directory this proposal no longer holds is a success, not a conflict.
+    try:
+        marker = _load_marker(root)
+    except WorkspaceGitError:
         if job_kind != "workspace_reset":
-            if marker.get("baseSha") != proposal.get("baseSha"):
-                raise WorkspaceGitError("Workspace base SHA no longer matches the reviewed proposal")
-            # Local-only: a reset neither reads nor writes the remote, and refusing to restore a
-            # directory because somebody repointed `origin` would be obstruction, not safety.
-            _verify_remote(root, str(proposal.get("remote") or "origin"), str((repository or {}).get("cloneUrl") or ""))
-        if marker.get("actionCompleted") == "reset" and job_kind == "workspace_reset":
-            stash = marker.get("stash") or {}
-            return {
-                "summary": f"Workspace reset to {str(marker['baseSha'])[:12]}",
-                "stashSha": stash.get("stashSha"),
-                "stashMessage": stash.get("stashMessage"),
-            }
-        if marker.get("actionCompleted") == "push" and job_kind == "workspace_commit_push":
-            commit_sha = str(marker.get("commitSha") or "")
-            target = str(marker.get("targetBranch") or "")
-            remote = str(proposal.get("remote") or "origin")
-            if not commit_sha or (_ls_remote(root, remote, target) != commit_sha
-                                  and not _remote_contains(root, remote, target, commit_sha)):
-                raise WorkspaceGitError("Marker says push completed, but the remote branch does not contain that commit")
-            return {"summary": f"Pushed {commit_sha[:12]} to {target}", "commitSha": commit_sha, "targetBranch": target}
-        _git(root, ["add", "-A"])
-        tree_sha = _git(root, ["write-tree"])
-        expected_tree = proposal.get("expectedTreeSha")
+            raise
+        marker = None
+    if not marker or marker.get("proposalId") != proposal.get("id"):
         if job_kind == "workspace_reset":
-            # Deliberately unchecked. This check exists so a commit cannot deliver something nobody
-            # reviewed; a reset delivers nothing and stashes whatever it finds, so a tree that moved
-            # after review is a reason to save more, never a reason to refuse and wedge the
-            # directory in `reset_failed` with force as the only way out.
-            pass
-        elif expected_tree:
-            if tree_sha != expected_tree:
-                raise WorkspaceGitError("Workspace tree changed after review; refusing a destructive Git action")
-        else:
-            # A run that never reported a diff leaves no reviewed tree. A commit must not invent an
-            # approval, but a reset is the operator discarding the directory on purpose — refusing it
-            # would wedge the workspace for good, since the reservation is released only when a reset
-            # completes (`AgentWorkerApiService`, proposal status "rejected").
-            raise WorkspaceGitError("Workspace proposal has no reviewed tree; commit/push is blocked")
-
-        if job_kind == "workspace_reset":
-            # The marker over the proposal: it records what this checkout actually started from, and
-            # the two differ exactly when the database and the disk disagree — the case where
-            # trusting the database would move a directory somewhere it has never been.
-            base_sha = str(marker.get("baseSha") or proposal["baseSha"])
-            base_branch = str(marker.get("baseBranch") or proposal["baseBranch"])
-            # Before anything moves: the stash has to be taken on the branch the work was done on.
-            stash = _stash_workspace(root, proposal)
-            abandoned = _keep_abandoned_commits(
-                root, str(proposal.get("id")), _git(root, ["rev-parse", "HEAD"]), base_sha,
-            )
-            if _git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) != base_branch:
-                _git(root, ["checkout", "-f", base_branch])
-            _git(root, ["reset", "--hard", base_sha])
-            # Still needed after a stash: empty directories and anything `stash push` declined.
-            _git(root, ["clean", "-fd"])
-            marker["actionCompleted"] = "reset"
-            if stash:
-                marker["stash"] = stash
-            _save_marker(root, marker)
-            kept = []
-            if stash:
-                kept.append(f"stash {stash['stashSha'][:12]}")
-            if abandoned:
-                kept.append(abandoned)
-            summary = f"Workspace reset to {base_sha[:12]}"
-            if kept:
-                summary += f"; work kept as {', '.join(kept)}"
-            return {
-                "summary": summary,
-                "stashSha": stash["stashSha"] if stash else None,
-                "stashMessage": stash["stashMessage"] if stash else None,
-                "abandonedRef": abandoned,
-            }
-
-        if job_kind != "workspace_commit_push":
-            raise WorkspaceGitError(f"Unknown workspace action {job_kind}")
+            return {"summary": "Workspace is no longer held by this proposal; nothing to reset",
+                    "stashSha": None, "stashMessage": None, "abandonedRef": None}
+        raise WorkspaceGitError("Workspace proposal marker is missing or belongs to another proposal")
+    if job_kind != "workspace_reset":
+        if marker.get("baseSha") != proposal.get("baseSha"):
+            raise WorkspaceGitError("Workspace base SHA no longer matches the reviewed proposal")
+        # Local-only: a reset neither reads nor writes the remote, and refusing to restore a
+        # directory because somebody repointed `origin` would be obstruction, not safety.
+        _verify_remote(root, str(proposal.get("remote") or "origin"), str((repository or {}).get("cloneUrl") or ""))
+    if marker.get("actionCompleted") == "reset" and job_kind == "workspace_reset":
+        stash = marker.get("stash") or {}
+        return {
+            "summary": f"Workspace reset to {str(marker['baseSha'])[:12]}",
+            "stashSha": stash.get("stashSha"),
+            "stashMessage": stash.get("stashMessage"),
+        }
+    if marker.get("actionCompleted") == "push" and job_kind == "workspace_commit_push":
+        commit_sha = str(marker.get("commitSha") or "")
+        target = str(marker.get("targetBranch") or "")
         remote = str(proposal.get("remote") or "origin")
-        mode = str(proposal.get("targetMode") or "current")
-        target = str(proposal.get("targetBranch") or proposal.get("baseBranch") or "")
-        commit_sha = marker.get("commitSha")
-        if commit_sha:
-            if _git(root, ["rev-parse", "HEAD"]) != commit_sha:
-                raise WorkspaceGitError("Marker records a commit but workspace HEAD differs")
-        else:
-            if _git(root, ["rev-parse", "HEAD"]) != proposal.get("baseSha"):
-                raise WorkspaceGitError("Workspace HEAD is not the proposal base")
-            if mode == "new":
-                # A new branch starts from the reviewed base, so a moved base is still worth refusing
-                # there; on the current branch it is handled by rebasing below.
-                remote_base = _ls_remote(root, remote, str(proposal.get("baseBranch")))
-                if remote_base != proposal.get("remoteBaseSha"):
-                    raise WorkspaceGitError("Remote base branch moved since the reviewed diff")
-                if not target:
-                    raise WorkspaceGitError("New target branch is empty")
-                if _ls_remote(root, remote, target):
-                    raise WorkspaceGitError(f"Target branch {target} already exists")
-                _git(root, ["checkout", "-b", target, str(proposal["baseSha"])])
-            elif _git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) != proposal.get("baseBranch"):
-                raise WorkspaceGitError("Current-branch delivery is no longer on the original branch")
-            _git(root, ["commit", "-m", str(proposal.get("commitMessage") or "Agentiz change")])
-            commit_sha = _git(root, ["rev-parse", "HEAD"])
-            marker["commitSha"] = commit_sha
-            marker["targetBranch"] = target
-            _save_marker(root, marker)
+        if not commit_sha or (_ls_remote(root, remote, target) != commit_sha
+                              and not _remote_contains(root, remote, target, commit_sha)):
+            raise WorkspaceGitError("Marker says push completed, but the remote branch does not contain that commit")
+        return {"summary": f"Pushed {commit_sha[:12]} to {target}", "commitSha": commit_sha, "targetBranch": target}
+    _git(root, ["add", "-A"])
+    tree_sha = _git(root, ["write-tree"])
+    expected_tree = proposal.get("expectedTreeSha")
+    if job_kind == "workspace_reset":
+        # Deliberately unchecked. This check exists so a commit cannot deliver something nobody
+        # reviewed; a reset delivers nothing and stashes whatever it finds, so a tree that moved
+        # after review is a reason to save more, never a reason to refuse and wedge the
+        # directory in `reset_failed` with force as the only way out.
+        pass
+    elif expected_tree:
+        if tree_sha != expected_tree:
+            raise WorkspaceGitError("Workspace tree changed after review; refusing a destructive Git action")
+    else:
+        # A run that never reported a diff leaves no reviewed tree. A commit must not invent an
+        # approval, but a reset is the operator discarding the directory on purpose — refusing it
+        # would wedge the workspace for good, since the reservation is released only when a reset
+        # completes (`AgentWorkerApiService`, proposal status "rejected").
+        raise WorkspaceGitError("Workspace proposal has no reviewed tree; commit/push is blocked")
 
-        destination = target if mode == "new" else str(proposal.get("baseBranch"))
-        args = ["push"] + (["-u"] if mode == "new" else []) + [remote, f"HEAD:refs/heads/{destination}"]
-        if mode == "new":
-            _git(root, args)
-        else:
-            for attempt in range(PUSH_ATTEMPTS):
-                rebased = _rebase_onto_remote(root, remote, destination)
-                if rebased != commit_sha:
-                    commit_sha = rebased
-                    marker["commitSha"] = commit_sha
-                    _save_marker(root, marker)
-                code, output = _git_try(root, args)
-                if not code:
-                    break
-                if attempt == PUSH_ATTEMPTS - 1:
-                    raise WorkspaceGitError(f"git push failed after {PUSH_ATTEMPTS} attempts: {output}")
-        if mode == "new":
-            _git(root, ["checkout", "-f", str(proposal.get("baseBranch"))])
-        marker["actionCompleted"] = "push"
-        marker["targetBranch"] = destination
+    if job_kind == "workspace_reset":
+        # The marker over the proposal: it records what this checkout actually started from, and
+        # the two differ exactly when the database and the disk disagree — the case where
+        # trusting the database would move a directory somewhere it has never been.
+        base_sha = str(marker.get("baseSha") or proposal["baseSha"])
+        base_branch = str(marker.get("baseBranch") or proposal["baseBranch"])
+        # Before anything moves: the stash has to be taken on the branch the work was done on.
+        stash = _stash_workspace(root, proposal)
+        abandoned = _keep_abandoned_commits(
+            root, str(proposal.get("id")), _git(root, ["rev-parse", "HEAD"]), base_sha,
+        )
+        if _git(root, ["rev-parse", "--abbrev-ref", "HEAD"]) != base_branch:
+            _git(root, ["checkout", "-f", base_branch])
+        _git(root, ["reset", "--hard", base_sha])
+        # Still needed after a stash: empty directories and anything `stash push` declined.
+        _git(root, ["clean", "-fd"])
+        marker["actionCompleted"] = "reset"
+        if stash:
+            marker["stash"] = stash
         _save_marker(root, marker)
-        return {"summary": f"Pushed {commit_sha[:12]} to {remote}/{destination}",
-                "commitSha": commit_sha, "targetBranch": destination}
+        kept = []
+        if stash:
+            kept.append(f"stash {stash['stashSha'][:12]}")
+        if abandoned:
+            kept.append(abandoned)
+        summary = f"Workspace reset to {base_sha[:12]}"
+        if kept:
+            summary += f"; work kept as {', '.join(kept)}"
+        return {
+            "summary": summary,
+            "stashSha": stash["stashSha"] if stash else None,
+            "stashMessage": stash["stashMessage"] if stash else None,
+            "abandonedRef": abandoned,
+        }
+
+    if job_kind != "workspace_commit_push":
+        raise WorkspaceGitError(f"Unknown workspace action {job_kind}")
+    remote = str(proposal.get("remote") or "origin")
+    mode = str(proposal.get("targetMode") or "current")
+    target = str(proposal.get("targetBranch") or proposal.get("baseBranch") or "")
+    commit_sha = marker.get("commitSha")
+    if commit_sha:
+        if _git(root, ["rev-parse", "HEAD"]) != commit_sha:
+            raise WorkspaceGitError("Marker records a commit but workspace HEAD differs")
+    else:
+        if _git(root, ["rev-parse", "HEAD"]) != proposal.get("baseSha"):
+            raise WorkspaceGitError("Workspace HEAD is not the proposal base")
+        if mode == "new":
+            # A new branch starts from the reviewed base, so a moved base is still worth refusing
+            # there; on the current branch it is handled by rebasing below.
+            remote_base = _ls_remote(root, remote, str(proposal.get("baseBranch")))
+            if remote_base != proposal.get("remoteBaseSha"):
+                raise WorkspaceGitError("Remote base branch moved since the reviewed diff")
+            if not target:
+                raise WorkspaceGitError("New target branch is empty")
+            if _ls_remote(root, remote, target):
+                raise WorkspaceGitError(f"Target branch {target} already exists")
+            _git(root, ["checkout", "-b", target, str(proposal["baseSha"])])
+        elif _git(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]) != proposal.get("baseBranch"):
+            raise WorkspaceGitError("Current-branch delivery is no longer on the original branch")
+        _git(root, ["commit", "-m", str(proposal.get("commitMessage") or "Agentiz change")])
+        commit_sha = _git(root, ["rev-parse", "HEAD"])
+        marker["commitSha"] = commit_sha
+        marker["targetBranch"] = target
+        _save_marker(root, marker)
+
+    destination = target if mode == "new" else str(proposal.get("baseBranch"))
+    args = ["push"] + (["-u"] if mode == "new" else []) + [remote, f"HEAD:refs/heads/{destination}"]
+    if mode == "new":
+        _git(root, args)
+    else:
+        for attempt in range(PUSH_ATTEMPTS):
+            rebased = _rebase_onto_remote(root, remote, destination)
+            if rebased != commit_sha:
+                commit_sha = rebased
+                marker["commitSha"] = commit_sha
+                _save_marker(root, marker)
+            code, output = _git_try(root, args)
+            if not code:
+                break
+            if attempt == PUSH_ATTEMPTS - 1:
+                raise WorkspaceGitError(f"git push failed after {PUSH_ATTEMPTS} attempts: {output}")
+    if mode == "new":
+        _git(root, ["checkout", "-f", str(proposal.get("baseBranch"))])
+    marker["actionCompleted"] = "push"
+    marker["targetBranch"] = destination
+    _save_marker(root, marker)
+    return {"summary": f"Pushed {commit_sha[:12]} to {remote}/{destination}",
+            "commitSha": commit_sha, "targetBranch": destination}
+
+
+# --- A task's own directory (`source.workspace.perTask`) ------------------------------------------
+
+TASK_WORKSPACE_MARKER = "agentiz-task-workspace.json"
+
+
+def _task_marker_path(root: Path) -> Path:
+    path = Path(_git(root, ["rev-parse", "--git-path", TASK_WORKSPACE_MARKER]))
+    return path if path.is_absolute() else root / path
+
+
+def prepare_task_workspace(directory: Path, clone_from: Path) -> bool:
+    """Creates a task's own directory as a clone of the role directory, once. True if it was created.
+
+    The clone is local (fast, nothing over the network for the objects) and then made to look like a
+    checkout of the *remote*, not of the role directory: every remote of the role directory is copied
+    with its URL, and the branch is reset to the remote's head — the role directory may carry local
+    commits of its own, and inheriting them would fail the preflight's "local HEAD is the remote
+    base" check on the very first run. A marker in `.git` is what later lets `remove_task_workspace`
+    tell this directory from one somebody maintains by hand. A clone that fails halfway is removed,
+    so the next attempt starts clean instead of tripping over half a checkout.
+    """
+    if directory.exists():
+        return False
+    base = Path(_git(clone_from, ["rev-parse", "--show-toplevel"])).resolve()
+    branch = _git(base, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        _git(directory.parent, ["clone", "--quiet", "--branch", branch, str(base), str(directory)])
+        remotes = [name for name in _git(base, ["remote"]).splitlines() if name.strip()]
+        for name in remotes:
+            url = _git(base, ["remote", "get-url", name])
+            if name == "origin":
+                _git(directory, ["remote", "set-url", "origin", url])
+            else:
+                _git(directory, ["remote", "add", name, url])
+        for key in ("user.name", "user.email"):
+            value = _git(base, ["config", "--local", key], check=False)
+            if value:
+                _git(directory, ["config", key, value])
+        upstream = "origin" if "origin" in remotes else (remotes[0] if remotes else "")
+        if upstream:
+            _git(directory, ["fetch", "--no-tags", upstream, f"refs/heads/{branch}"])
+            _git(directory, ["reset", "--hard", "FETCH_HEAD"])
+            _git(directory, ["branch", f"--set-upstream-to={upstream}/{branch}"], check=False)
+        _task_marker_path(directory).write_text(json.dumps({"cloneFrom": str(base), "branch": branch}, indent=2) + "\n")
+    except Exception:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return True
+
+
+def remove_task_workspace(directory: Path, task_workspace: dict[str, Any]) -> dict[str, Any]:
+    """Deletes a task's own directory after its pull request was merged — or refuses, keeping it.
+
+    The server has already established the merge; what only this machine can know is whether the
+    directory holds anything that is *not* in it. So it refuses on uncommitted changes, a stash, or a
+    commit that no remote branch and not the pushed commit contain. It also refuses anything that is
+    not provably a task directory (no marker, the role directory itself, outside the worker's roots):
+    a wrong path in a database row must never become `rm -rf` of somebody's checkout. A directory
+    that is already gone is a success — the removal is idempotent.
+    """
+    if not directory.exists():
+        return {"summary": f"Папки {directory} уже нет"}
+    resolved = directory.resolve()
+    base = str(task_workspace.get("basePath") or "")
+    if base and resolved == Path(base).resolve():
+        raise WorkspaceGitError(f"Refusing to remove {resolved}: it is the role directory, not a task directory")
+    roots = [Path(str(root)).resolve() for root in task_workspace.get("workspaceRoots") or []]
+    if roots and not any(resolved != root and resolved.is_relative_to(root) for root in roots):
+        raise WorkspaceGitError(f"Refusing to remove {resolved}: it is outside the worker's workspace roots")
+    probe = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=str(resolved), text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+    if probe.returncode or Path(probe.stdout.strip()).resolve() != resolved:
+        raise WorkspaceGitError(f"Refusing to remove {resolved}: it is not the top of a Git checkout")
+    if not _task_marker_path(resolved).is_file():
+        raise WorkspaceGitError(f"Refusing to remove {resolved}: no {TASK_WORKSPACE_MARKER}, not a task directory")
+    dirty = _git(resolved, ["status", "--porcelain=v1", "--untracked-files=all"])
+    if dirty:
+        raise WorkspaceGitError("Task directory has uncommitted changes; kept:\n" + "\n".join(dirty.splitlines()[:10]))
+    if _git(resolved, ["stash", "list"]):
+        raise WorkspaceGitError("Task directory has stashed work (git stash list); kept")
+    pushed = str(task_workspace.get("pushedCommitSha") or "")
+    exclude = ["--not", "--remotes"] + ([pushed] if pushed and _git(resolved, ["cat-file", "-e", f"{pushed}^{{commit}}"], check=False) == "" else [])
+    unpushed = _git(resolved, ["rev-list", "--branches", *exclude])
+    if unpushed:
+        raise WorkspaceGitError(f"Task directory has {len(unpushed.splitlines())} commit(s) on no remote branch; kept")
+    shutil.rmtree(resolved)
+    return {"summary": f"Папка задачи {resolved} удалена после слияния PR"}

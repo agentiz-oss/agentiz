@@ -44,8 +44,10 @@ import { AgentWorkflowRun } from './models/AgentWorkflowRun';
 import { AgentApprovalRequest } from './models/AgentApprovalRequest';
 import { AgentConfigRevision } from './models/AgentConfigRevision';
 import { AgentWorkflowVariable } from './models/AgentWorkflowVariable';
+import { AgentTaskWorkspace } from './models/AgentTaskWorkspace';
 import { AgentCapacityService } from './services/AgentCapacityService';
 import { AgentJobReaperService } from './services/AgentJobReaperService';
+import { AgentTaskWorkspaceService } from './services/AgentTaskWorkspaceService';
 import { AgentWorkerQueueService } from './services/AgentWorkerQueueService';
 import { AgentWorkerRegistryService } from './services/AgentWorkerRegistryService';
 import { GitSyncService } from './services/GitSyncService';
@@ -163,6 +165,8 @@ export class AppAgentiz extends AbstractApp {
         // History of a director's configuration changes; read through the Agent API only.
         AgentConfigRevision,
         AgentWorkflowVariable,
+        // A worker directory that belongs to one task and is removed after its PR is merged.
+        AgentTaskWorkspace,
     ];
 
     @Collection
@@ -541,6 +545,8 @@ export class AppAgentiz extends AbstractApp {
         // Runs whether or not the in-process drainer does: with the remote Worker API enabled the
         // drainer is off, and that is exactly when leases get abandoned.
         AgentJobReaperService.start();
+        // Removes a task's own worker directory once its pull request is merged.
+        AgentTaskWorkspaceService.start();
         // Schedule windows, declared subscription resets, provider refresh, sample retention.
         AgentCapacityService.start();
         // Tells administrators that a new build came up. Delayed, not run here: the phone's
@@ -712,6 +718,7 @@ export class AppAgentiz extends AbstractApp {
         forgetWorkflowEvents();
         AgentWorkerQueueService.stop();
         AgentJobReaperService.stop();
+        AgentTaskWorkspaceService.stop();
         AgentCapacityService.stop();
     }
 }

@@ -11,6 +11,7 @@ import type {
   AgentWorkerWorkspace,
 } from '../types/agentiz';
 import { isUnderGitPushRoot, normalizeGitPushRoot } from '../lib/workspaceGit';
+import { normalizeWorkspacePath } from '../lib/workspaceRoots';
 
 const SCHEMA_VERSION = 1;
 const TOKEN_PREFIX = 'agw_';
@@ -358,6 +359,35 @@ export class AgentWorkerRegistryService {
       cleaned.push(root);
     }
     await worker.update({ gitPushRoots: cleaned.length ? cleaned : null });
+    return worker;
+  }
+
+  /**
+   * Where agent directories on this machine are meant to live (`lib/workspaceRoots.ts`). Unlike
+   * `gitPushRoots` this grants nothing — a directory outside every root still runs — it only says
+   * which directories are in order, so the rest are named in a warning instead of being found on a
+   * disk. Replaces the whole list; null or [] declares no roots.
+   */
+  static async setWorkspaceRoots(workerId: string, roots: string[] | null): Promise<AgentWorker> {
+    const worker = await this.require(workerId);
+    const cleaned: string[] = [];
+    for (const raw of roots ?? []) {
+      if (!String(raw ?? '').trim()) continue;
+      if (!String(raw).trim().startsWith('/')) {
+        throw new WorkerRegistryError(400, `Workspace root must be absolute, got "${String(raw)}"`, 'invalid_workspace_root');
+      }
+      const root = normalizeWorkspacePath(raw);
+      if (root === '/') {
+        throw new WorkerRegistryError(400, 'Workspace root "/" would cover the whole machine; name the directory agent workspaces live in', 'invalid_workspace_root');
+      }
+      if (cleaned.some((existing) => isUnderGitPushRoot(root, existing))) continue;
+      // A new root covering earlier ones replaces them rather than sitting beside them.
+      for (let index = cleaned.length - 1; index >= 0; index -= 1) {
+        if (isUnderGitPushRoot(cleaned[index], root)) cleaned.splice(index, 1);
+      }
+      cleaned.push(root);
+    }
+    await worker.update({ workspaceRoots: cleaned.length ? cleaned : null });
     return worker;
   }
 

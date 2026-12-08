@@ -224,4 +224,17 @@ export abstract class GitProvider {
   abstract commitChanges(params: CommitChangesParams): Promise<CommitResult>;
 
   abstract openPullRequest(params: OpenPullRequestParams): Promise<PullRequestResult>;
+
+  /**
+   * Where a pull/merge request opened by `openPullRequest` stands now. Read by the sweep that
+   * removes a task's own worker directory once its change is merged (`AgentTaskWorkspaceService`).
+   * Concrete, not abstract, for the same reason as `listComments`: a provider written before this
+   * existed keeps compiling and says it cannot answer, which leaves the directory in place.
+   */
+  async pullRequestState(_number: number | string): Promise<PullRequestState> {
+    throw new Error(`Provider "${this.type}" cannot read pull request state`);
+  }
 }
+
+/** `merged` is the only state that removes anything; a closed-unmerged request may be reopened. */
+export type PullRequestState = 'open' | 'merged' | 'closed';

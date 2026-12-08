@@ -80,6 +80,34 @@ describe('claim: one job per worker directory', () => {
     expect((await claim(worker)).job?.id).toBe(second.id);
   });
 
+  it('treats two spellings of one directory as the same directory', async () => {
+    const worker = await makeWorker('w', { maxConcurrentJobs: 3 });
+    const ws = (path: string) => ({ snapshot: { stages: [{ executionId: 'e1', agent: CLAUDE_STAGE_AGENT }], harnessKeys: ['claude'], workspace: { workerId: worker.id, key: null as string | null, path } } });
+    const { job: first } = await makeRunAndJob(ws('/w/director'));
+    await makeRunAndJob(ws('/w/./director/'));
+    expect(first.workspaceKey).toBe(`${worker.id}:/w/director`);
+    expect((await claim(worker)).job?.id).toBe(first.id);
+    expect((await claim(worker)).job).toBeNull();
+  });
+
+  it('hands the push a finished run queued to the next slot at once — the handover the director failed on', async () => {
+    // The server frees the directory the moment the run's result arrives; the push it queues must
+    // be claimable immediately and not wait for anything on the worker's side.
+    const worker = await makeWorker('w', { maxConcurrentJobs: 2 });
+    const snapshot = { workspace: { workerId: worker.id, key: null as string | null, path: '/prj/smm-agent-worker/director' } };
+    const { job: planning } = await makeRunAndJob({ snapshot: { ...snapshot, stages: [], harnessKeys: ['claude'] } });
+    const lease = (w: AgentWorker) => AgentJobClaimService.claim(w, { mode: 'lease', lockMs: 60_000, leaseTokenHash: 'h', pipelineOnly: false });
+    expect((await lease(worker)).job?.id).toBe(planning.id);
+    const push = await AgentRunJob.create({
+      runId: planning.runId, projectId: project.id, jobKind: 'workspace_commit_push', status: 'queued',
+      priority: 50, attempt: 0, availableAt: new Date(Date.now() - 1000), requiredWorkerId: worker.id,
+      snapshot: { ...snapshot, jobKind: 'workspace_commit_push' },
+    } as any);
+    expect((await lease(worker)).job).toBeNull();
+    await planning.update({ status: 'succeeded' });
+    expect((await lease(worker)).job?.id).toBe(push.id);
+  });
+
   it('does not hold back jobs without a pinned directory', async () => {
     const worker = await makeWorker('w', { maxConcurrentJobs: 3 });
     const { job: a } = await makeRunAndJob();

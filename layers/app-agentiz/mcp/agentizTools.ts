@@ -26,6 +26,7 @@ import { notificationPolicyMcpTools } from './notificationPolicyTools';
 import { agentizWorkflowMcpTools } from './agentizWorkflowTools';
 import { agentizApprovalMcpTools } from './agentizApprovalTools';
 import { agentizDemoMcpTools } from './agentizDemoTools';
+import { workerWorkspaceOccupancy } from '../lib/workspaceOccupancy';
 
 type Params = Record<string, unknown>;
 
@@ -112,6 +113,8 @@ function workerTeaser(worker: AgentWorker) {
     workspaces: worker.workspaces ?? [],
     // The push grant, and the reason a `commit` pipeline on this worker either works or does not.
     gitPushRoots: worker.gitPushRoots ?? [],
+    // Where this machine's agent directories belong; a directory outside them is reported as a warning.
+    workspaceRoots: worker.workspaceRoots ?? [],
     allowedProjectIds: worker.allowedProjectIds ?? null,
     allowedRepositoryIds: worker.allowedRepositoryIds ?? null,
     capabilities: worker.capabilities ?? null,
@@ -199,8 +202,8 @@ const workersTool: IMcpTool = {
 
 const workerDetailsTool: IMcpTool = {
   name: 'agentiz.workerDetails', group: 'agentiz',
-  shortDescription: 'Returns one worker and its recent job history.',
-  description: 'Returns detailed safe telemetry for one worker plus recent jobs it claimed. Use it to diagnose a worker that is offline, paused or holding a lease.',
+  shortDescription: 'Returns one worker, who holds each of its directories, and its recent job history.',
+  description: 'Returns detailed safe telemetry for one worker plus recent jobs it claimed. Use it to diagnose a worker that is offline, paused or holding a lease. `workspaces` lists every directory the server knows on that machine: `busy` = a job is working in it now (ends by itself), `reserved` = a workspace proposal owns it between runs (ends only with a decision — agentiz.manageProposal), `waiting` = jobs queued behind it, `warning` = the directory lies outside the worker\'s workspaceRoots.',
   mode: 'protected',
   inputSchema: { type: 'object', required: ['workerId'], properties: { workerId: { type: 'string' }, jobLimit: { type: 'integer', default: 50, maximum: 200 } } },
   async handler(params) {
@@ -231,6 +234,7 @@ const workerDetailsTool: IMcpTool = {
     return {
       worker: workerTeaser(worker),
       harnesses: await workerHarnessView(worker),
+      workspaces: await workerWorkspaceOccupancy(worker),
       pinnedQueue: queue,
       recentJobCounts: jobCounts,
       recentJobs: jobs.map(jobTeaser),

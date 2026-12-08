@@ -38,6 +38,7 @@ export const PIPELINE_SPEC_RULES: readonly string[] = [
   'Permission to push from a worker directory is never part of the spec: the worker must cover that path with agentiz.manageWorker {operation:"setGitPushRoots"} (or carry git.pushEnabled on the declared workspace, which is also the only way to use a remote other than "origin"). A spec with finalAction "commit" saves either way and fails at queue time if the grant is missing.',
   'A pipeline spec is an entity of its project and never moves to another one: changing PipelineSpec.projectId is refused. A worker directory can be bound the same way (projectId on the declared workspace, via agentiz.manageWorker {operation:"setWorkspaces"}), and then only that project\'s specs may name it — by workspaceKey or by its path — checked both when the spec is saved and when a run is queued. An unbound directory stays shared.',
   'source.workspace.createIfMissing only applies alongside path: the worker creates the directory if it does not exist yet, instead of failing. It is rejected alongside workspaceKey — a declared directory is expected to already exist.',
+  'source.workspace.perTask (default false) gives every task its own directory: on the task\'s first run the worker clones the named directory into <worker workspace root>/<key>--<task id>, later runs of the task reuse it, and the server removes it once the pull request opened from it (finalAction.openPullRequest) is merged. The worker needs workspaceRoots (agentiz.manageWorker {operation:"setWorkspaceRoots"}); refused together with createIfMissing.',
   'source.kind "worker_workspace" allows comment_only, none, or commit through the local workspace Git engine; commit_and_pr remains provider-only.',
   'finalAction.openPullRequest (worker_workspace only) needs finalAction.type "commit", targetBranch.mode "new" and source.repositoryId: after the worker pushed the branch, the server opens a pull request through that repository, with "Closes #N" in the body when the task is an issue of that repository. Absent means the branch is only pushed, as before the field existed.',
   'source.kind "worker_workspace" requires runtime.mode "host" on every stage; a docker container cannot see the worker\'s directory.',
@@ -201,6 +202,9 @@ function assertSourceIsConsistent(spec: PipelineSpecDef): void {
   }
   if (workspace.createIfMissing && hasKey) {
     throw specError('source.workspace.createIfMissing only applies alongside path, not workspaceKey');
+  }
+  if (workspace.perTask && workspace.createIfMissing) {
+    throw specError('source.workspace.perTask clones the named directory, which therefore has to exist; drop createIfMissing');
   }
   // Whether that directory may push is the worker operator's grant (AgentWorker.gitPushRoots), not a
   // spec property, so it is deliberately not checked here: this function validates a document, and

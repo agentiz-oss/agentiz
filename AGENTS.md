@@ -134,6 +134,20 @@
   the run's diff as the agent's own. The sha is reported back as `preexistingStash` and logged on
   the run; `stashDirty: false` restores the refusal for a directory whose contents must not move
   without a human looking first.
+  "One directory, one job" is decided by the **server alone** (long form:
+  [`docs/guides/worker-workspaces.md`](docs/guides/worker-workspaces.md)): `AgentRunJob.workspaceKey`
+  (`<workerId>:<normalized path>`, derived from the snapshot by a model hook) is filtered in the
+  claim's SQL, and the worker takes **no lock** — its `flock` used to outlive the result by the
+  second the process needed to leave, and the push that result queued failed in that second as
+  `push_failed`, holding the directory for hours. The worker's side of the contract is to report its
+  result as the **last** thing it does in the directory; a completed-action marker is left for the
+  next job to clear under `staleMarkerAllowed`, never removed after the result. A delivery job's
+  failure marked `errorClass: "transient"` is re-queued by the server (30 s / 2 min / 10 min,
+  `transientRetries`) instead of becoming `push_failed`. `AgentWorker.workspaceRoots` grants
+  nothing: a directory outside them still runs and is named in a warning. `source.workspace.perTask`
+  gives a task its own clone `<root>/<key>--<task>` (`AgentTaskWorkspace`), removed by a
+  `workspace_remove` job only after the **platform** says its PR is merged — never inferred from git
+  (squash merges leave no ancestry) — and the worker refuses the removal if anything there is not pushed.
   Anything filtering the job queue must be added to **both** claim sites —
   `AgentWorkerApiService.claim()` and `AgentWorkerQueueService.claimLocalJob()` — and as a column,
   not a `snapshot` field: the queue filters in SQL under `FOR UPDATE SKIP LOCKED`, and JSON filtering

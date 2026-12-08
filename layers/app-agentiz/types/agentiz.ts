@@ -142,7 +142,7 @@ export type AgentRunJobStatus =
   | 'released'
   | 'dead';
 
-export type AgentRunJobKind = 'pipeline' | 'workspace_commit_push' | 'workspace_reset';
+export type AgentRunJobKind = 'pipeline' | 'workspace_commit_push' | 'workspace_reset' | 'workspace_remove';
 
 export type AgentWorkspaceProposalStatus =
   | 'working'
@@ -435,6 +435,12 @@ export interface PipelineWorkerWorkspaceDef {
    * a directory whose contents must never be moved without a human looking first.
    */
   stashDirty?: boolean;
+  /**
+   * Every task gets its own directory, cloned from the named one into
+   * `<worker root>/<key>--<task id>` and removed after its pull request is merged
+   * (`AgentTaskWorkspaceService`). Absent = the named directory itself, as before the field existed.
+   */
+  perTask?: boolean;
 }
 
 export interface PipelineSourceDef {

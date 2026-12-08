@@ -9,6 +9,7 @@ import type {
   NormalizedExternalTask,
   OpenPullRequestParams,
   PullRequestResult,
+  PullRequestState,
   ResolvedRef,
 } from './GitProvider';
 
@@ -263,5 +264,13 @@ export class GitHubProvider extends GitProvider {
       },
     );
     return { url: pr.html_url, number: pr.number };
+  }
+
+  async pullRequestState(number: number | string): Promise<PullRequestState> {
+    const pr = await this.request<{ state: string; merged?: boolean; merged_at?: string | null }>(
+      'GET', `/repos/${this.repo.owner}/${this.repo.repo}/pulls/${encodeURIComponent(String(number))}`,
+    );
+    if (pr.merged || pr.merged_at) return 'merged';
+    return pr.state === 'open' ? 'open' : 'closed';
   }
 }

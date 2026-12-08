@@ -8,8 +8,8 @@ import pytest
 from agentiz_worker.changes import collect_changes
 from agentiz_worker.workspace_git import (
     WorkspaceGitError,
-    finalize_action,
     guard_workspace,
+    is_transient_error,
     preflight,
     record_tree,
     run_action,
@@ -128,8 +128,9 @@ def test_new_branch_push_restores_original_branch(tmp_path: Path) -> None:
     assert git(remote, "rev-parse", "refs/heads/agentiz/fix-test7ac1") == result["commitSha"]
     # Until the server acknowledges the result, retry reuses the completed marker.
     assert run_action(repo, "workspace_commit_push", action, repository)["commitSha"] == result["commitSha"]
-    finalize_action(repo, "proposal-1")
-    assert not (repo / ".git" / "agentiz-workspace-proposal.json").exists()
+    # The next job clears the finished marker once the server says nobody holds the directory.
+    preflight(repo, {"id": "proposal-2", "revision": 1, "remote": "origin"}, repository, allow_stale_marker=True)
+    assert '"proposal-2"' in marker_path(repo).read_text()
 
 
 def test_reset_checks_tree_and_preserves_ignored_files(tmp_path: Path) -> None:
@@ -154,7 +155,6 @@ def test_reset_checks_tree_and_preserves_ignored_files(tmp_path: Path) -> None:
     # only wedge the directory in `reset_failed` with force as the only way out — and the late file
     # is exactly the kind of thing that must survive the reject.
     result = run_action(repo, "workspace_reset", action, repository)
-    finalize_action(repo, "proposal-1")
     assert not (repo / "new.txt").exists()
     assert not (repo / "late.txt").exists()
     assert (repo / ".env").read_text() == "secret\n"
@@ -263,10 +263,8 @@ def test_guard_drops_a_stale_marker_for_a_plain_workspace_run(tmp_path: Path) ->
     preflight(repo, prop, repository)
 
     with pytest.raises(WorkspaceGitError, match="reserved by proposal proposal-1"):
-        with guard_workspace(repo):
-            pass
-    with guard_workspace(repo, None, allow_stale_marker=True) as root:
-        assert root == repo.resolve()
+        guard_workspace(repo)
+    assert guard_workspace(repo, None, allow_stale_marker=True) == repo.resolve()
 
 
 def test_reset_stashes_the_work_instead_of_destroying_it(tmp_path: Path) -> None:
@@ -420,3 +418,74 @@ def test_new_branch_push_still_refuses_a_moved_base(tmp_path: Path) -> None:
     _advance_remote(tmp_path, remote, "ads.md", "ads plan\n")
     with pytest.raises(WorkspaceGitError, match="moved"):
         run_action(repo, "workspace_commit_push", action, repository)
+
+
+# --- The handover between two jobs of one directory (the director's `push_failed`, 2026-12-08) ---
+
+def _push_current_branch(repo: Path, prop: dict, repository: dict) -> dict:
+    root, marker = preflight(repo, prop, repository)
+    (repo / "README.md").write_text("base\ndelivered\n")
+    changes = collect_changes(repo, marker["baseSha"])
+    record_tree(root, marker, changes["treeSha"], 1)
+    action = {**prop, **marker, "expectedTreeSha": changes["treeSha"], "targetMode": "current",
+              "commitMessage": "Delivered change"}
+    return run_action(repo, "workspace_commit_push", action, repository)
+
+
+def test_no_lock_file_is_taken(tmp_path: Path) -> None:
+    """The server alone decides who is in a directory; a lock here is what made the handover fail."""
+    repo, _ = fixture(tmp_path)
+    prop, repository = proposal(repo)
+    _push_current_branch(repo, prop, repository)
+    guard_workspace(repo, None, allow_stale_marker=True)
+    assert not (repo / ".git" / "agentiz-workspace.lock").exists()
+
+
+def test_a_finished_proposal_marker_is_dropped_without_rewinding_the_pushed_commit(tmp_path: Path) -> None:
+    """The marker of a delivered push stays until the next job, which must not undo the delivery.
+
+    The abandoned-commits path would reset HEAD to the marker's base — behind the commit just pushed.
+    """
+    repo, remote = fixture(tmp_path)
+    prop, repository = proposal(repo)
+    pushed = _push_current_branch(repo, prop, repository)
+    assert marker_path(repo).exists()
+
+    report: dict = {}
+    _, marker = preflight(repo, {"id": "proposal-2", "revision": 1, "remote": "origin"}, repository,
+                          allow_stale_marker=True, report=report)
+
+    assert marker["proposalId"] == "proposal-2"
+    assert git(repo, "rev-parse", "HEAD") == pushed["commitSha"] == git(remote, "rev-parse", "refs/heads/main")
+    assert marker["baseSha"] == pushed["commitSha"]
+    assert "recovered" not in report
+    assert git(repo, "stash", "list") == ""
+
+
+def test_finished_marker_still_blocks_while_the_server_holds_the_reservation(tmp_path: Path) -> None:
+    """Without `allowStaleMarker` the server has not seen the push result yet; the marker is its only record."""
+    repo, _ = fixture(tmp_path)
+    prop, repository = proposal(repo)
+    _push_current_branch(repo, prop, repository)
+    with pytest.raises(WorkspaceGitError, match="reserved by proposal proposal-1"):
+        preflight(repo, {"id": "proposal-2", "revision": 1, "remote": "origin"}, repository)
+
+
+@pytest.mark.parametrize("message", [
+    "git push failed after 3 attempts: fatal: unable to access 'https://github.com/x/y/': Could not resolve host: github.com",
+    "git fetch failed: error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502",
+    "git push failed: fatal: the remote end hung up unexpectedly",
+    "Workspace /prj/x is already in use by another worker process",
+])
+def test_network_and_handover_failures_are_transient(message: str) -> None:
+    assert is_transient_error(message)
+
+
+@pytest.mark.parametrize("message", [
+    "Remote base branch moved and the reviewed change conflicts with it; rebase aborted, commit abc kept: unable to access",
+    "Workspace tree changed after review; refusing a destructive Git action",
+    "Workspace proposal marker is missing or belongs to another proposal",
+    "Target branch agentiz/x already exists",
+])
+def test_content_failures_stay_with_a_person(message: str) -> None:
+    assert not is_transient_error(message)

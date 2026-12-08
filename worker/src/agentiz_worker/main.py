@@ -47,7 +47,8 @@ from .prompt import build_prompt
 from .redaction import Redactor
 from .repository import prepare_checkout
 from .verdict import VERDICT_RETRY_PROMPT, extract_verdict
-from .workspace_git import finalize_action, guard_workspace, preflight as workspace_git_preflight, record_tree, run_action
+from .workspace_git import (guard_workspace, is_transient_error, prepare_task_workspace, preflight as workspace_git_preflight,
+                            record_tree, remove_task_workspace, run_action)
 
 SCHEMA_VERSION = 1
 HEARTBEAT_INTERVAL_SEC = 20
@@ -589,6 +590,10 @@ def resolve_workdir(job: dict[str, Any], settings: Settings) -> Path:
     directory = Path(raw).expanduser()
     if not directory.is_absolute():
         raise WorkerError(f"job workspace path must be absolute, got {raw}")
+    clone_from = str(workspace.get("cloneFrom") or "").strip()
+    if clone_from:
+        # A task's own directory (`source.workspace.perTask`): cloned from the role's on first use.
+        prepare_task_workspace(directory, Path(clone_from).expanduser())
     if not directory.is_dir():
         if directory.exists():
             raise WorkerError(f"job workspace path exists on this worker but is not a directory: {directory}")
@@ -792,12 +797,22 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
     workspace_marker: dict[str, Any] | None = None
     # Filled by guard/preflight when they clear a marker an abandoned proposal left behind.
     workspace_report: dict[str, Any] = {}
-    workspace_lock_context: Any = None
     # Fetched once per job: the checkout needs the repository half, the stages the Agent API half.
     job_secrets: dict[str, Any] | None = None
     failed = False
     try:
         pinned = isinstance(job.get("workspace"), dict)
+        if job_kind == "workspace_remove":
+            # A task's own directory after its pull request was merged; refuses rather than lose work.
+            directory = Path(str((job.get("workspace") or {}).get("path") or "")).expanduser()
+            if not directory.is_absolute():
+                raise WorkerError("workspace_remove job has no absolute workspace path")
+            removed = remove_task_workspace(directory, job.get("taskWorkspace") or {})
+            live.flush()
+            client.post(f"/jobs/{job['jobId']}/result", job, {
+                "resultId": str(uuid.uuid4()), "status": "succeeded", **removed,
+            })
+            return
         if job_kind != "pipeline":
             # `repository` is optional: a directory that pushes through its own remote pins none.
             if not pinned or not proposal:
@@ -805,10 +820,12 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
             workdir = resolve_workdir(job, settings)
             action_result = run_action(workdir, job_kind, proposal, repository)
             live.flush()
+            # The completed-action marker stays: it keeps a re-sent push idempotent until the server
+            # has the result, and the next job clears it once the server says nobody holds the
+            # directory (`staleMarkerAllowed`). See `_recover_stale_marker`.
             client.post(f"/jobs/{job['jobId']}/result", job, {
                 "resultId": str(uuid.uuid4()), "status": "succeeded", **action_result,
             })
-            finalize_action(workdir, str(proposal.get("id")))
             return
         if repository and not pinned:
             # One disposable checkout per job, under the managed workspace root.
@@ -832,14 +849,15 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
             # The server sets this when its reservation table shows nobody holding the directory,
             # which makes a marker still lying in it the leftover of a proposal that is already over.
             allow_stale_marker = bool((job.get("workspace") or {}).get("staleMarkerAllowed"))
-            workspace_lock_context = guard_workspace(
+            # No lock is taken: the server hands one directory to one job at a time
+            # (`AgentRunJob.workspaceKey`), and this job reports only after it has left the directory.
+            checkout_root = guard_workspace(
                 workdir, str(proposal.get("id")) if proposal else None,
                 allow_stale_marker=allow_stale_marker, report=workspace_report,
             )
-            locked_root = workspace_lock_context.__enter__()
             if proposal:
                 workdir, workspace_marker = workspace_git_preflight(
-                    locked_root, proposal, repository, allow_stale_marker=allow_stale_marker,
+                    checkout_root, proposal, repository, allow_stale_marker=allow_stale_marker,
                     report=workspace_report,
                     # Absent means stash: an older server sends no flag, and the new default is the
                     # one that does not stop a run over work nobody claimed.
@@ -1062,6 +1080,9 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
             # Travels on the failure path too: the stash belongs to the *previous* proposal, and
             # whether this run then worked out has nothing to do with recording where it went.
             failure_result["recoveredStash"] = workspace_report["recovered"]
+        if job_kind != "pipeline" and is_transient_error(error):
+            # Only for delivery jobs: repeating a pipeline would re-run the agent, not a push.
+            failure_result["errorClass"] = "transient"
         if pinned and proposal and workspace_marker is None:
             # Preflight runs before hooks/stages. Without a marker Agentiz never touched the tree,
             # so the server may safely release the reservation without attempting reset.
@@ -1085,8 +1106,6 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
         live.flush()
         heartbeat_stop.set()
         heartbeat.join(timeout=1)
-        if workspace_lock_context:
-            workspace_lock_context.__exit__(None, None, None)
         # The only thing keeping the disk from filling up with checkouts.
         if job_root and job_root.exists() and not (failed and settings.keep_workspace_on_failure):
             shutil.rmtree(job_root, ignore_errors=True)

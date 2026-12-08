@@ -11,12 +11,6 @@ import { AgentPipelineService } from './AgentPipelineService';
 /** How many locked candidates one claim walks before giving up; JS-side checks skip within them. */
 const CANDIDATE_BATCH = 20;
 
-/** The worker directory a job runs in, if it is pinned to one (`worker_workspace` runs and git jobs). */
-function jobWorkspacePath(job: AgentRunJob): string | null {
-  const workspace = (job.snapshot as { workspace?: { path?: unknown } } | null)?.workspace;
-  return typeof workspace?.path === 'string' && workspace.path ? workspace.path : null;
-}
-
 export interface ClaimOptions {
   /**
    * `lease` is the remote Worker API: the job is handed out under a lease token and heartbeats.
@@ -86,6 +80,10 @@ export class AgentJobClaimService {
         `(SELECT COUNT(*) FROM agentiz_run_jobs AS j2 WHERE j2."workerId" = ${workerIdLiteral} AND j2.status IN ('leased', 'running')) < ${maxConcurrent}`,
       );
 
+      const workspaceFree = literal(
+        `NOT EXISTS (SELECT 1 FROM agentiz_run_jobs AS j3 WHERE j3."workspaceKey" = "AgentRunJob"."workspaceKey" AND j3.status IN ('leased', 'running'))`,
+      );
+
       const conditions: Record<string | symbol, unknown>[] = [
         { status: 'queued' },
         { availableAt: { [Op.lte]: now } },
@@ -93,6 +91,13 @@ export class AgentJobClaimService {
         // not even see it, or it would be claimed and then fail for a missing path.
         { [Op.or]: [{ requiredWorkerId: null }, { requiredWorkerId: worker.id }] },
         { [Op.and]: [concurrencyGate] },
+        // One directory, one job at a time — and this is the only place that says so: the worker
+        // takes no lock of its own (lib/workspaceRoots.ts). A directory stays held from the claim
+        // until the job leaves `leased`/`running`, i.e. until its result arrives, and the worker
+        // reports a result only after it has left the directory. Serialized against this worker's
+        // other slots by the worker-row lock above; the key carries the worker id, so nothing else
+        // can hold it.
+        { [Op.or]: [{ workspaceKey: null }, { [Op.and]: [workspaceFree] }] },
       ];
       // The allowlist is enforced in the claim query itself: a worker cannot even see a snapshot
       // of a project or repository it was not granted.
@@ -118,26 +123,7 @@ export class AgentJobClaimService {
         skipLocked: true,
       });
 
-      // One directory, one job at a time. The worker takes an exclusive lock on a pinned workspace
-      // and fails the run outright when another slot holds it, so a second job for the same folder
-      // must stay queued here until the first one leaves `leased`/`running`. Race-free across the
-      // worker's slots thanks to the worker-row lock above.
-      const busyPaths = new Set<string>();
-      if (candidates.some((candidate) => jobWorkspacePath(candidate))) {
-        const active = await AgentRunJob.findAll({
-          where: { workerId: worker.id, status: { [Op.in]: ['leased', 'running'] } },
-          attributes: ['id', 'snapshot'],
-          transaction,
-        });
-        for (const running of active) {
-          const path = jobWorkspacePath(running);
-          if (path) busyPaths.add(path);
-        }
-      }
-
       for (const candidate of candidates) {
-        const workspacePath = jobWorkspacePath(candidate);
-        if (workspacePath && busyPaths.has(workspacePath)) continue;
         // Exact `mixed` check against the snapshot's full key list — SQL only sees the column.
         if (gatedKeys.length > 0 && candidate.harnessKey === MIXED_HARNESS_KEY) {
           const keys = AgentCapacityService.jobHarnessKeys(candidate);

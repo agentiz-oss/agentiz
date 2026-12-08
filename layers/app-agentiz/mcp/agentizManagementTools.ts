@@ -17,6 +17,7 @@ import {
   restoreMaskedTaskSourceSecrets,
 } from '../lib/secrets';
 import { harnessSubscriptionEntity, harnessWorkerOperations } from './agentizCapacityTools';
+import { workerWorkspaceWarnings } from '../lib/workspaceRoots';
 
 type Params = Record<string, unknown>;
 type ManagedEntity = 'project' | 'role' | 'pipelineSpec' | 'taskSource' | 'task' | 'taskComment';
@@ -202,12 +203,12 @@ export const manageWorkerTool: IMcpTool = {
   name: 'agentiz.manageWorker',
   group: 'agentiz-actions',
   shortDescription: 'Creates and administers external worker identities safely.',
-  description: 'Creates, pauses, resumes, revokes, deletes, rotates the token of, or changes allowed projects, declared workspaces, Git push roots and manual executor profiles for an external worker. A pipeline can name any absolute directory on a worker itself, but pushing from one requires setGitPushRoots here — that grant is never part of a pipeline spec. Newly issued tokens are returned once only. Harness capacity: setHarnessBindings (worker×harness→subscription), setLimits (maxConcurrentJobs/activeHours/timezone), markHarnessExhausted (close the subscription gate until a date — deferred jobs reschedule automatically) and clearHarnessLimit (reopen early; wakes waiting jobs). Subscriptions themselves are managed via agentiz.manage entity "harnessSubscription".',
+  description: 'Creates, pauses, resumes, revokes, deletes, rotates the token of, or changes allowed projects, declared workspaces, workspace roots, Git push roots and manual executor profiles for an external worker. Workspace roots (setWorkspaceRoots) say where agent directories on that machine belong; a directory outside them still runs but is reported as a warning (run log, agentiz.workerDetails). A pipeline can name any absolute directory on a worker itself, but pushing from one requires setGitPushRoots here — that grant is never part of a pipeline spec. Newly issued tokens are returned once only. Harness capacity: setHarnessBindings (worker×harness→subscription), setLimits (maxConcurrentJobs/activeHours/timezone), markHarnessExhausted (close the subscription gate until a date — deferred jobs reschedule automatically) and clearHarnessLimit (reopen early; wakes waiting jobs). Subscriptions themselves are managed via agentiz.manage entity "harnessSubscription".',
   mode: 'protected',
   inputSchema: {
     type: 'object', required: ['operation'],
     properties: {
-      operation: { type: 'string', enum: ['create', 'pause', 'resume', 'revoke', 'delete', 'rotateToken', 'setAllowedProjects', 'setWorkspaces', 'setGitPushRoots', 'setManualExecutors', 'setHarnessBindings', 'setLimits', 'markHarnessExhausted', 'clearHarnessLimit'] },
+      operation: { type: 'string', enum: ['create', 'pause', 'resume', 'revoke', 'delete', 'rotateToken', 'setAllowedProjects', 'setWorkspaces', 'setGitPushRoots', 'setWorkspaceRoots', 'setManualExecutors', 'setHarnessBindings', 'setLimits', 'markHarnessExhausted', 'clearHarnessLimit'] },
       workerId: { type: 'string' }, name: { type: 'string' }, allowedProjectIds: { type: ['array', 'null'], items: { type: 'string' } },
       harnessBindings: {
         type: 'array',
@@ -235,6 +236,11 @@ export const manageWorkerTool: IMcpTool = {
       gitPushRoots: {
         type: ['array', 'null'],
         description: 'setGitPushRoots only. Absolute path prefixes this machine\'s operator allows Git push from, e.g. ["/srv/projects"]; every directory below one of them may commit and push. This REPLACES the whole list; null or [] withdraws the grant. "/" is refused. Needed for finalAction "commit" on a worker_workspace pipeline, whether the spec names the directory by path or by a declared key.',
+        items: { type: 'string' },
+      },
+      workspaceRoots: {
+        type: ['array', 'null'],
+        description: 'setWorkspaceRoots only. Absolute directories agent workspaces on this machine live under, e.g. ["/prj/smm-agent-worker"]. Grants nothing (push stays gitPushRoots): a pipeline directory outside every root still runs, but is named in a warning. REPLACES the whole list; null or [] declares none. "/" is refused.',
         items: { type: 'string' },
       },
       workspaces: {
@@ -298,7 +304,8 @@ export const manageWorkerTool: IMcpTool = {
         if (payload.workspaces !== null && !Array.isArray(payload.workspaces)) {
           throw new Error('workspaces:array is required for setWorkspaces — it replaces the whole list, so include the entries you want to keep');
         }
-        return maskWorkerForUI(await AgentWorkerRegistryService.setWorkspaces(workerId, payload.workspaces as AgentWorkerWorkspace[] | null));
+        const worker = await AgentWorkerRegistryService.setWorkspaces(workerId, payload.workspaces as AgentWorkerWorkspace[] | null);
+        return { ...maskWorkerForUI(worker), workspaceWarnings: workerWorkspaceWarnings(worker) };
       }
       if (operation === 'setGitPushRoots') {
         if (payload.gitPushRoots !== null && !Array.isArray(payload.gitPushRoots)) {
@@ -306,6 +313,14 @@ export const manageWorkerTool: IMcpTool = {
         }
         const roots = Array.isArray(payload.gitPushRoots) ? payload.gitPushRoots.map(String) : null;
         return maskWorkerForUI(await AgentWorkerRegistryService.setGitPushRoots(workerId, roots));
+      }
+      if (operation === 'setWorkspaceRoots') {
+        if (payload.workspaceRoots !== null && !Array.isArray(payload.workspaceRoots)) {
+          throw new Error('workspaceRoots:array is required for setWorkspaceRoots — it replaces the whole list; pass [] or null to declare none');
+        }
+        const roots = Array.isArray(payload.workspaceRoots) ? payload.workspaceRoots.map(String) : null;
+        const worker = await AgentWorkerRegistryService.setWorkspaceRoots(workerId, roots);
+        return { ...maskWorkerForUI(worker), workspaceWarnings: workerWorkspaceWarnings(worker) };
       }
       if (operation === 'setManualExecutors') {
         if (payload.manualExecutors !== null && !Array.isArray(payload.manualExecutors)) {

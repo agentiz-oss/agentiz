@@ -10,6 +10,7 @@ import type {
   NormalizedExternalTask,
   OpenPullRequestParams,
   PullRequestResult,
+  PullRequestState,
   ResolvedRef,
 } from '../../app-agentiz/lib/git';
 
@@ -276,6 +277,14 @@ export class GitLabProvider extends GitProvider {
       },
     );
     return { url: mr.web_url, number: mr.iid };
+  }
+
+  async pullRequestState(number: number | string): Promise<PullRequestState> {
+    const mr = await this.request<{ state: string }>(
+      'GET', `/projects/${this.projectPath}/merge_requests/${encodeURIComponent(String(number))}`,
+    );
+    if (mr.state === 'merged') return 'merged';
+    return mr.state === 'opened' ? 'open' : 'closed';
   }
 }
 

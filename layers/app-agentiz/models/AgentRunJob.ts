@@ -1,4 +1,5 @@
-import { Table, Column, Model, DataType, BelongsTo, ForeignKey, Default } from 'sequelize-typescript';
+import { Table, Column, Model, DataType, BelongsTo, ForeignKey, Default, BeforeCreate, BeforeUpdate } from 'sequelize-typescript';
+import { jobWorkspaceKey } from '../lib/workspaceRoots';
 import { InferAttributes, InferCreationAttributes, CreationOptional } from 'sequelize';
 import { randomUUID } from 'crypto';
 import { AdminizerField, AdminizerModel } from '@nodeknit/app-adminizer';
@@ -16,7 +17,12 @@ import type { ActiveHoursSchedule } from '../lib/activeHours';
     section: 'Agentiz',
   },
 })
-@Table({ tableName: 'agentiz_run_jobs', timestamps: true })
+@Table({
+  tableName: 'agentiz_run_jobs',
+  timestamps: true,
+  // Same name as in the migration (1788002400000_managed_workspaces), so `sync` and umzug agree.
+  indexes: [{ name: 'agentiz_run_jobs_workspace_key_status', fields: ['workspaceKey', 'status'] }],
+})
 export class AgentRunJob extends Model<InferAttributes<AgentRunJob>, InferCreationAttributes<AgentRunJob>> {
   @Default(() => randomUUID())
   @Column({ type: DataType.STRING, primaryKey: true })
@@ -98,6 +104,34 @@ export class AgentRunJob extends Model<InferAttributes<AgentRunJob>, InferCreati
   })
   @Column({ type: DataType.STRING, allowNull: true })
   declare requiredWorkerId: string | null;
+
+  /**
+   * The worker directory this job works in, as `<workerId>:<normalized path>` (`lib/workspaceRoots.ts`).
+   * The claim keeps a candidate queued while a `leased`/`running` job holds the same key, which is
+   * the whole of "one directory, one job" — the worker takes no lock of its own any more. A column,
+   * not a snapshot read, for the usual reason: the claim filters in SQL under `FOR UPDATE SKIP LOCKED`.
+   * Derived from the snapshot by the hook below, so no creation site can forget it.
+   */
+  @AdminizerField({ title: 'Workspace', views: { list: false, add: false, edit: false } })
+  @Column({ type: DataType.STRING, allowNull: true })
+  declare workspaceKey: CreationOptional<string | null>;
+
+  /**
+   * Transient delivery failures retried automatically (`workspace_commit_push`/`workspace_reset`):
+   * a handover overlap, a dropped connection, a 5xx from the Git host. Separate from `attempt`,
+   * which the claim increments, so the budget means "retries after a failure" and nothing else.
+   */
+  @Default(0)
+  @Column({ type: DataType.INTEGER, allowNull: false, defaultValue: 0 })
+  declare transientRetries: CreationOptional<number>;
+
+  @BeforeCreate
+  @BeforeUpdate
+  static deriveWorkspaceKey(job: AgentRunJob): void {
+    if (job.isNewRecord || job.changed('snapshot') || job.changed('requiredWorkerId')) {
+      job.workspaceKey = jobWorkspaceKey(job);
+    }
+  }
 
   /**
    * Normalized harness key of the job's stages (lib/harness.ts): one key, `mixed` when stages

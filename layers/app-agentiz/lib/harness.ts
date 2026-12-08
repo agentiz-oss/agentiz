@@ -14,7 +14,7 @@ export interface StageAgentRef {
 }
 
 /** Job kinds that never talk to an LLM and therefore are never limit-gated. */
-export const NON_LLM_JOB_KINDS = ['workspace_commit_push', 'workspace_reset'] as const;
+export const NON_LLM_JOB_KINDS = ['workspace_commit_push', 'workspace_reset', 'workspace_remove'] as const;
 
 /** The job runs stages under more than one harness; gated when any of its keys is gated. */
 export const MIXED_HARNESS_KEY = 'mixed';

@@ -34,6 +34,7 @@ export type {
   StageChangeSet,
   CommitResult,
   PullRequestResult,
+  PullRequestState,
   ListTasksParams,
   CommitChangesParams,
   OpenPullRequestParams,

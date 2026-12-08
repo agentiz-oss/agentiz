@@ -27,6 +27,9 @@ import { nextScheduleOpen } from '../lib/activeHours';
 import { hasUpstreamThread } from '../lib/taskManager';
 import { generateWorkspaceBranch } from '../lib/workspaceBranch';
 import { assertWorkspaceOwnership } from '../lib/workspaceOwnership';
+import { workspaceRootWarning } from '../lib/workspaceRoots';
+import { taskWorkspacePath } from '../lib/taskWorkspaces';
+import { AgentTaskWorkspace } from '../models/AgentTaskWorkspace';
 import { assertValidSpec, isWorkspaceSource, orderedStages, resolveSpecById, resolveSpecForTask } from './PipelineSpecResolver';
 import { resolveAgentExecutor } from './agents';
 import type { AgentStageResult } from './agents';
@@ -75,6 +78,12 @@ export interface RunWorkspaceRef {
    * the path blocked by its own leftovers, with no proposal left anywhere to point a person at.
    */
   staleMarkerAllowed?: boolean;
+  /**
+   * Only on a `source.workspace.perTask` run: the role directory this task's own directory (`path`)
+   * is cloned from when it does not exist yet. Absent on every other run, so their snapshots keep
+   * exactly the keys they had before the field existed.
+   */
+  cloneFrom?: string;
 }
 
 export interface RunConversation {
@@ -752,6 +761,11 @@ export class AgentPipelineService {
         body: workspacePullRequestBody(task, pinned.repository.id, run.id, summary),
       });
       await run.update({ responseUrl: pr.url });
+      // A task's own directory is removed once this request is merged; the sweep needs its number.
+      await AgentTaskWorkspace.update(
+        { repositoryId: pinned.repository.id, pullRequestNumber: String(pr.number), pullRequestUrl: pr.url, branch },
+        { where: { workerId: proposal.workerId, path: proposal.workspacePath } },
+      );
       await writeLog(run.id, run.projectId, null, 'info', `Opened pull request ${pr.url}`);
       await ActivityService.record({
         type: 'pr.opened',
@@ -908,6 +922,41 @@ export class AgentWorkerJobBuilder {
         jobId: job.id,
         ...(workspace ? { workerId: workspace.workerId, workspace: workspace.key, path: workspace.path } : {}),
       });
+      if (workspace?.cloneFrom) {
+        // The task's directory is remembered so it can be removed once its pull request is merged.
+        const [row, fresh] = await AgentTaskWorkspace.findOrCreate({
+          where: { workerId: workspace.workerId, path: workspace.path },
+          defaults: {
+            projectId: run.projectId, taskId: run.taskId, workerId: workspace.workerId,
+            path: workspace.path, basePath: workspace.cloneFrom, lastRunId: run.id,
+          },
+        });
+        // A task directory removed after a merge comes back if the task is run again.
+        if (!fresh) {
+          if (row.status === 'removal_queued') {
+            // Rework after the merge: the removal nobody has picked up yet must not delete the
+            // directory under this run. One already running finishes, and this run clones it anew.
+            await AgentRunJob.update(
+              { status: 'cancelled', cancelRequestedAt: new Date(), cancelReason: 'task ran again' },
+              { where: { jobKind: 'workspace_remove', workspaceKey: job.workspaceKey, status: 'queued' } },
+            );
+          }
+          await row.update({ lastRunId: run.id, status: 'active', removedAt: null, lastError: null });
+        }
+        await writeLog(run.id, run.projectId, null, 'info',
+          `Папка задачи: ${workspace.path} (клон ${workspace.cloneFrom}, удаляется после слияния PR)`,
+          { taskWorkspaceId: row.id });
+      }
+      if (workspace) {
+        // Allowed for now (decision of 2026-12-08), but said out loud on every run: a directory
+        // outside the worker's roots is how workspaces ended up scattered across the machine.
+        const worker = await AgentWorker.findByPk(workspace.workerId);
+        const warning = worker ? workspaceRootWarning(worker, workspace.path) : null;
+        if (warning) {
+          await writeLog(run.id, run.projectId, null, 'warn', warning,
+            { workerId: workspace.workerId, path: workspace.path, workspaceRoots: worker?.workspaceRoots ?? [] });
+        }
+      }
     }
     return job;
   }
@@ -962,6 +1011,16 @@ export class AgentWorkerJobBuilder {
     const workspace = isWorkspaceSource(source)
       ? await this.resolveWorkspace(source!.workspace as PipelineWorkerWorkspaceDef, task.projectId)
       : null;
+    if (workspace && (source!.workspace as PipelineWorkerWorkspaceDef).perTask) {
+      // The task's own directory, cloned from the role's on first use. Everything below —
+      // reservation, push grant, busy key — then applies to the task directory, so tasks of one
+      // role no longer wait for each other. The grant stays the role directory's: the clone has its
+      // remotes and its credentials.
+      const owner = await AgentWorker.findByPk(workspace.workerId);
+      workspace.cloneFrom = workspace.path;
+      workspace.path = taskWorkspacePath(owner!, workspace.key, workspace.path, task.id);
+      workspace.key = null;
+    }
     if (workspace) {
       // A reservation belongs to the *directory*, not to the name a spec happened to use for it:
       // `reservationKey` spells out the declared key while `workspacePath` is the same absolute path

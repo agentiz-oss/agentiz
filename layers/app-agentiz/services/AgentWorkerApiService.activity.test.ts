@@ -195,6 +195,62 @@ describe('AgentWorkerApiService activity emits', () => {
     expect((await proposal.reload()).status).toBe('push_failed');
   });
 
+  describe('transient delivery failures (smm-director, 2026-12-07/08)', () => {
+    async function pushJob() {
+      await setUp({ type: 'commit', targetBranch: { mode: 'current' } });
+      await proposal.update({ status: 'applying' });
+      return AgentRunJob.create({
+        runId: run.id, projectId: run.projectId, jobKind: 'workspace_commit_push', proposalId: proposal.id,
+        status: 'running', priority: 50, attempt: 1, workerId: 'worker-1', requiredWorkerId: 'worker-1',
+        snapshot: { proposal: { revision: 1 }, workspace: { workerId: 'worker-1', path: '/srv/repo' } },
+      } as any);
+    }
+    const transient = (resultId: string) => ({
+      schemaVersion: 1, attempt: 1, leaseToken: 't', resultId, status: 'failed' as const,
+      errorMessage: "fatal: unable to access 'https://github.com/x/': Could not resolve host", errorClass: 'transient' as const,
+    });
+
+    it('re-queues the push instead of calling a person, keeping the directory reserved meanwhile', async () => {
+      const actionJob = await pushJob();
+      const before = Date.now();
+
+      const answer = await (AgentWorkerApiService as any).applyWorkspaceActionResult(actionJob, transient('t1'));
+
+      await actionJob.reload();
+      expect(actionJob.status).toBe('queued');
+      expect(actionJob.workerId).toBeNull();
+      expect(actionJob.transientRetries).toBe(1);
+      // Not refunded: the reaper reads attempt 0 as "never claimed" and would reopen the decision.
+      expect(actionJob.attempt).toBe(1);
+      expect(actionJob.availableAt.getTime()).toBeGreaterThanOrEqual(before + 29_000);
+      expect(answer.proposalStatus).toBe('apply_queued');
+      await proposal.reload();
+      expect(proposal.status).toBe('apply_queued');
+      expect(proposal.reservationKey).toBe('worker-1:repo');
+      expect(await AgentActivity.count({ where: { type: 'proposal.push_failed' } })).toBe(0);
+    });
+
+    it('gives up into push_failed once the retries are spent', async () => {
+      const actionJob = await pushJob();
+      await actionJob.update({ transientRetries: 3 });
+
+      await (AgentWorkerApiService as any).applyWorkspaceActionResult(actionJob, transient('t2'));
+
+      expect((await proposal.reload()).status).toBe('push_failed');
+      expect(await AgentActivity.count({ where: { type: 'proposal.push_failed' } })).toBe(1);
+    });
+
+    it('treats a failure without errorClass exactly as before — an older worker sends none', async () => {
+      const actionJob = await pushJob();
+      const { errorClass: _dropped, ...legacy } = transient('t3');
+
+      await (AgentWorkerApiService as any).applyWorkspaceActionResult(actionJob, legacy);
+
+      expect((await proposal.reload()).status).toBe('push_failed');
+      expect((await actionJob.reload()).status).toBe('failed');
+    });
+  });
+
   it('records where a rejected revision was stashed, so it can be found again', async () => {
     await setUp({ type: 'commit', targetBranch: { mode: 'new' } });
     await proposal.update({ status: 'reset_queued' });

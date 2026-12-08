@@ -96,6 +96,10 @@ worker create it). Uncommitted changes already in the directory are not the agen
 they are stashed before the run and the stash is named in the log. Set `stashDirty: false` to
 refuse to start instead.
 
+Add `"perTask": true` to give every task its own copy of that directory instead of sharing it: it
+is cloned into the worker's workspace root as `<key>--<task id>` on the task's first run and
+deleted after the task's pull request is merged — see [Workers](/docs/workers).
+
 ## Final action
 
 | `type` | Result |
