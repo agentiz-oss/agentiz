@@ -29,6 +29,7 @@ import { generateWorkspaceBranch } from '../lib/workspaceBranch';
 import { assertWorkspaceOwnership } from '../lib/workspaceOwnership';
 import { workspaceRootWarning } from '../lib/workspaceRoots';
 import { taskWorkspacePath } from '../lib/taskWorkspaces';
+import { SELF_SETTLING_PROPOSAL_STATUSES, WorkspaceBusyError, isWorkspaceBusy } from '../lib/workspaceBusy';
 import { AgentTaskWorkspace } from '../models/AgentTaskWorkspace';
 import { assertValidSpec, isWorkspaceSource, orderedStages, resolveSpecById, resolveSpecForTask } from './PipelineSpecResolver';
 import { resolveAgentExecutor } from './agents';
@@ -388,6 +389,12 @@ export class AgentPipelineService {
     try {
       await AgentWorkerJobBuilder.enqueueRun(run);
     } catch (error) {
+      if (isWorkspaceBusy(error) && !run.proposalId) {
+        // Early, not broken: stays pending and the job reaper queues it once the directory frees.
+        await run.update({ waitingReason: 'workspace_reserved', waitingUntil: null });
+        await writeLog(run.id, run.projectId, null, 'info', `Run waits for its workspace: ${error.message}`);
+        return run;
+      }
       // Building the payload resolves the repository or the worker directory, so it fails on a
       // misconfiguration. Without this the run would stay `pending` and the task `queued` forever,
       // with the real reason visible only to whoever made the request.
@@ -1044,11 +1051,11 @@ export class AgentWorkerJobBuilder {
         // A bare id is where every one of these investigations stalled: it says nothing about which
         // task is holding the directory, whether anyone can still decide it, or where the button is.
         const holder = await AgentTask.findByPk(reservation.taskId);
-        throw new Error(
-          `Workspace ${named} is reserved by proposal ${reservation.id}`
+        const message = `Workspace ${named} is reserved by proposal ${reservation.id}`
           + ` (${reservation.status}, task "${holder?.title ?? reservation.taskId}")`
-          + ` — decide or release it on the run screen: /dashboard/agentiz-runs?runId=${reservation.latestRunId}`,
-        );
+          + ` — decide or release it on the run screen: /dashboard/agentiz-runs?runId=${reservation.latestRunId}`;
+        if (SELF_SETTLING_PROPOSAL_STATUSES.includes(reservation.status)) throw new WorkspaceBusyError(message);
+        throw new Error(message);
       }
       // No reservation ⇒ nothing owns the directory, so a marker left in it belongs to a proposal
       // that is already over and the worker may drop it. See RunWorkspaceRef.staleMarkerAllowed.
@@ -1385,7 +1392,8 @@ export class AgentWorkerJobBuilder {
           rejectedAt: null,
         });
       } catch (error) {
-        throw new Error(`Workspace "${reservationName}" on worker "${workspace.workerName}" is already reserved by another proposal`);
+        // Lost the race to a proposal created between the reservation check and here.
+        throw new WorkspaceBusyError(`Workspace "${reservationName}" on worker "${workspace.workerName}" is already reserved by another proposal`);
       }
       await run.update({ proposalId: proposal.id, workspaceRevision: 1 });
     } else {

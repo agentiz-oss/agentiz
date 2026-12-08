@@ -11,7 +11,10 @@ import { AgentTask } from '../models/AgentTask';
 import { AgentWorker } from '../models/AgentWorker';
 import { AgentWorkspaceProposal } from '../models/AgentWorkspaceProposal';
 import { AgentRole } from '../models/AgentRole';
-import { AgentWorkerJobBuilder } from './AgentPipelineService';
+import { AgentPipelineService, AgentWorkerJobBuilder } from './AgentPipelineService';
+import { AgentJobReaperService } from './AgentJobReaperService';
+import { AgentRunJob } from '../models/AgentRunJob';
+import { WorkspaceBusyError } from '../lib/workspaceBusy';
 import { VERDICT_PROMPT_INSTRUCTION } from '../lib/runVerdict';
 
 /**
@@ -103,6 +106,32 @@ describe('AgentWorkerJobBuilder workspace reservation', () => {
     await expect(AgentWorkerJobBuilder.buildSnapshot(run)).resolves.toMatchObject({
       workspace: { path: '/srv/repo', key: 'repo' },
     });
+  });
+
+  it('tells a reservation that settles by itself apart from one waiting for a person', async () => {
+    const reservation = await reserve('repo');
+    const run = await runFor({ workerId: worker.id, workspaceKey: 'repo' });
+    await expect(AgentWorkerJobBuilder.buildSnapshot(run)).rejects.not.toBeInstanceOf(WorkspaceBusyError);
+    await reservation.update({ status: 'working' });
+    await expect(AgentWorkerJobBuilder.buildSnapshot(run)).rejects.toBeInstanceOf(WorkspaceBusyError);
+  });
+
+  // A standup fired by schedule while the director was still busy used to fail outright.
+  it('parks a run on a busy directory and queues it once the directory frees', async () => {
+    const reservation = await reserve('repo');
+    await reservation.update({ status: 'working' });
+    const run = await runFor({ workerId: worker.id, workspaceKey: 'repo' });
+    const spy = vi.spyOn(AgentPipelineService, 'createRun').mockResolvedValueOnce(run);
+    const parked = await AgentPipelineService.runTask(task.id, 'schedule');
+    spy.mockRestore();
+    await parked.reload();
+    expect(parked).toMatchObject({ status: 'pending', waitingReason: 'workspace_reserved' });
+    expect(await AgentRunJob.count({ where: { runId: run.id } })).toBe(0);
+
+    expect((await AgentJobReaperService.sweepOnce()).queuedWaitingRuns).toBe(0);
+    await reservation.update({ status: 'pushed', reservationKey: null });
+    expect((await AgentJobReaperService.sweepOnce()).queuedWaitingRuns).toBe(1);
+    expect(await AgentRunJob.count({ where: { runId: run.id, status: 'queued' } })).toBe(1);
   });
 
   it('lets the run that owns the reservation continue', async () => {

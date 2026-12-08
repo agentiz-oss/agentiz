@@ -7,6 +7,7 @@ import { AgentRunInteractionService } from './AgentRunInteractionService';
 import { ActivityService } from './ActivityService';
 import { AgentWorkspaceProposal } from '../models/AgentWorkspaceProposal';
 import { AgentWorker } from '../models/AgentWorker';
+import { RUN_WORKSPACE_WAIT_MAX_MS, isWorkspaceBusy } from '../lib/workspaceBusy';
 import { AgentWorkspaceProposalService } from './AgentWorkspaceProposalService';
 
 /** How often the sweep runs. */
@@ -60,15 +61,16 @@ export class AgentJobReaperService {
   }
 
   static async sweepOnce(): Promise<{
-    requeuedReleased: number; reclaimedLeases: number; buried: number; recoveredProposals: number;
+    requeuedReleased: number; reclaimedLeases: number; buried: number; recoveredProposals: number; queuedWaitingRuns: number;
   }> {
-    if (this.running) return { requeuedReleased: 0, reclaimedLeases: 0, buried: 0, recoveredProposals: 0 };
+    if (this.running) return { requeuedReleased: 0, reclaimedLeases: 0, buried: 0, recoveredProposals: 0, queuedWaitingRuns: 0 };
     this.running = true;
     try {
       const requeuedReleased = await this.requeueReleased();
       const { reclaimed, buried } = await this.reclaimExpiredLeases();
       const recoveredProposals = await this.recoverStrandedProposals();
-      return { requeuedReleased, reclaimedLeases: reclaimed, buried, recoveredProposals };
+      const queuedWaitingRuns = await this.queueRunsWaitingForWorkspace();
+      return { requeuedReleased, reclaimedLeases: reclaimed, buried, recoveredProposals, queuedWaitingRuns };
     } finally {
       this.running = false;
     }
@@ -228,6 +230,38 @@ export class AgentJobReaperService {
       data: { revision: proposal.revision, errorMessage: reason, workspacePath: proposal.workspacePath },
     });
     return true;
+  }
+
+  /**
+   * Runs parked by `runTask` because their directory was reserved by a proposal that settles on its
+   * own (see lib/workspaceBusy.ts). Each sweep tries to queue them again; once the wait ceiling is
+   * spent, or the reservation turns into one that needs a person, they fail the way runTask would
+   * have failed them straight away.
+   */
+  private static async queueRunsWaitingForWorkspace(): Promise<number> {
+    const runs = await AgentRun.findAll({
+      where: { status: 'pending', waitingReason: 'workspace_reserved' },
+      order: [['createdAt', 'ASC']],
+      limit: 50,
+    });
+    let queued = 0;
+    for (const run of runs) {
+      const { AgentWorkerJobBuilder } = await import('./AgentPipelineService');
+      try {
+        await AgentWorkerJobBuilder.enqueueRun(run);
+        await AgentPipelineService.log(run.id, run.projectId, null, 'info', 'Workspace freed — run queued');
+        queued += 1;
+      } catch (error) {
+        const expired = run.createdAt.getTime() < Date.now() - RUN_WORKSPACE_WAIT_MAX_MS;
+        if (isWorkspaceBusy(error) && !expired) continue;
+        const message = error instanceof Error ? error.message : String(error);
+        const reason = expired && isWorkspaceBusy(error) ? `Workspace stayed reserved too long: ${message}` : message;
+        await run.update({ status: 'failed', finishedAt: new Date(), errorMessage: reason, waitingReason: null });
+        await AgentTask.update({ status: 'failed' }, { where: { id: run.taskId } });
+        await AgentPipelineService.log(run.id, run.projectId, null, 'error', `Run could not be queued: ${reason}`);
+      }
+    }
+    return queued;
   }
 
   /**

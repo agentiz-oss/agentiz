@@ -258,7 +258,7 @@ export type HarnessStopPolicy = Record<string, { pauseAtUsedPercent: number }>;
  * credential on that machine has died. The third one is the odd one out on purpose — it carries
  * no `waitingUntil`, because only a person logging in ends it.
  */
-export type AgentJobDeferReason = 'harness_limit' | 'schedule_window' | 'harness_auth';
+export type AgentJobDeferReason = 'harness_limit' | 'schedule_window' | 'harness_auth' | 'workspace_reserved';
 
 /** A named, administrator-configured ACP runner available on one worker. */
 export interface AgentWorkerExecutor {
