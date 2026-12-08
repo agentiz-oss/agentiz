@@ -27,15 +27,22 @@
    Форму `spec` читать через `agentiz.pipelineSpecSchema`. Нужны два пайплайна на одну и ту же
    абсолютную папку одного воркера (`source.kind: "worker_workspace"`, `source.workspace.workerId`,
    `source.workspace.path`; все стадии `runtime.mode: "host"`):
-   - *bootstrap*: `createIfMissing: true`, `finalAction: { type: "none" }`. Без `commit` сервер не
+   - *bootstrap*: `createIfMissing: true`, `finalAction: { type: "none" }`, `matchTags: ["bootstrap"]`,
+     `isDefault: false`. Без `commit` сервер не
      заводит proposal, а значит воркер **не** делает git-preflight (`workspace_git.preflight`
      вызывается только при proposal) — папка может быть пустой и вообще не репозиторием;
-   - *рабочий*: `finalAction: { type: "commit", ... }`. Он уже требует настоящий checkout.
+   - *рабочий*: `finalAction: { type: "commit", ... }`, `isDefault: true`. Он уже требует настоящий
+     checkout.
+
+   Пайплайн задачи выбирает `resolveSpecForTask` (`services/PipelineSpecResolver.ts`) **по тегам**:
+   спека с пересекающимися `matchTags`, иначе дефолтная. `AgentTask.pipelineSpecId` в выборе не
+   участвует — это лишь след последнего запуска, его перезаписывает каждый run. Поэтому бутстрап
+   отделяется тегом, а не ссылкой на спеку.
 2. **Воркер** — `agentiz.manageWorker`: `setAllowedProjects`, `setWorkspaces` (папка с
    `projectId` — тогда её смогут назвать только пайплайны этого проекта, см.
    `lib/workspaceOwnership.ts`) и `setGitPushRoots` или `git.pushEnabled` на декларации — право
    пушить никогда не живёт в спеке.
-3. **Задача на bootstrap** — `agentiz.manage` (`entity: task`, `pipelineSpecId` бутстрап-пайплайна),
+3. **Задача на bootstrap** — `agentiz.manage` (`entity: task`, `tags: ["bootstrap"]`),
    затем `agentiz.runTask`. В тексте задачи попросить: `git init -b main`, закоммитить всё,
    `gh repo create <owner>/<name> --private --source . --push`, `gh auth setup-git`. Последнее не
    формальность: рабочий пайплайн начинает с `git ls-remote` от имени процесса воркера, и без
@@ -49,6 +56,9 @@
    [`repository-events.md`](./repository-events.md)).
 5. **Обычные задачи** на рабочем пайплайне. Если в нём закреплён `source.repositoryId`, воркер ещё
    и сверит, что `origin` папки указывает на тот же репозиторий (`_verify_remote`).
+
+Пошаговый вариант со всеми вызовами — страница пользовательской документации
+`layers/app-agentiz-site/content/docs/new-project.md` (на сайте `/docs/new-project`).
 
 ## Где что лежит
 
@@ -65,6 +75,7 @@
 | Симптом | Где |
 | --- | --- |
 | bootstrap-запуск упал с `job workspace directory does not exist` | в спеке нет `createIfMissing: true` |
+| бутстрап-задача ушла в рабочий пайплайн и упала на preflight | у задачи нет тега `bootstrap` или у бутстрап-спеки пустые `matchTags` |
 | `link` → `not_found … even after a sync` | `gh` опубликовал под аккаунтом/организацией, которых не видит подключение; `agentiz.repositories` покажет, какие подключения есть |
 | `link` → `ambiguous` | репозиторий виден через два подключения — передать `connectionId` |
 | рабочий запуск упал на preflight | папка грязная, HEAD не на ветке или нет git-доступа у пользователя воркера — лестница проверок в `AGENTS.md`, раздел «The worker-side preflight ladder» |

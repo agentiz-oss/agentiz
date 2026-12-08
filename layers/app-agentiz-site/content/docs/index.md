@@ -12,6 +12,7 @@ or with [Concepts](/docs/concepts) if you want the picture first.
 | Page | What it covers |
 | --- | --- |
 | [Getting started](/docs/getting-started) | Running the server locally and in Docker, the first administrator, connecting a worker, a first run. |
+| [A project from scratch](/docs/new-project) | From an empty folder to an agent committing into a repository it published itself — every call through the tool API. |
 | [Concepts](/docs/concepts) | Projects, tasks, roles, pipelines, runs, jobs, workers, the inbox — and the path a task takes through them. |
 | [Pipelines](/docs/pipelines) | The pipeline spec field by field: stages, source, final action, hooks, verdicts, working hours. |
 | [Workers](/docs/workers) | Installing the worker, repository vs. prepared-directory runs, push rights, usage limits. |
