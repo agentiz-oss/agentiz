@@ -23,6 +23,12 @@ export interface ClaimOptions {
   leaseTokenHash?: string;
   /** Restrict claimable job kinds; the local drainer and non-workspaceGit workers only run pipelines. */
   pipelineOnly: boolean;
+  /**
+   * The worker's delivery lane: only git jobs (`workspace_commit_push`/`workspace_reset`/
+   * `workspace_remove`). A worker whose every slot is inside an hours-long agent run would
+   * otherwise leave a push unclaimed until the reaper reopens it as `push_failed`.
+   */
+  deliveryOnly?: boolean;
 }
 
 export interface ClaimOutcome {
@@ -75,9 +81,13 @@ export class AgentJobClaimService {
 
       // Concurrency as a literal correlated subquery: portable between postgres and sqlite, and
       // correct under the worker-row lock above. Ids are our own UUIDs but escaped anyway.
+      // It counts and limits **agent runs only**: a delivery job is a few seconds of git, and
+      // putting it behind hours-long runs is how a decided push sat unclaimed for 15 minutes and
+      // was reopened as `push_failed` (smm-agent, 2026-12-08). Directory exclusivity still holds
+      // for it — that is the workspace gate below, not this one.
       const workerIdLiteral = sequelize.escape(worker.id);
       const concurrencyGate = literal(
-        `(SELECT COUNT(*) FROM agentiz_run_jobs AS j2 WHERE j2."workerId" = ${workerIdLiteral} AND j2.status IN ('leased', 'running')) < ${maxConcurrent}`,
+        `(SELECT COUNT(*) FROM agentiz_run_jobs AS j2 WHERE j2."workerId" = ${workerIdLiteral} AND j2."jobKind" = 'pipeline' AND j2.status IN ('leased', 'running')) < ${maxConcurrent}`,
       );
 
       const workspaceFree = literal(
@@ -90,7 +100,7 @@ export class AgentJobClaimService {
         // A job pinned to a worker directory belongs to that machine alone; everyone else must
         // not even see it, or it would be claimed and then fail for a missing path.
         { [Op.or]: [{ requiredWorkerId: null }, { requiredWorkerId: worker.id }] },
-        { [Op.and]: [concurrencyGate] },
+        { [Op.or]: [{ jobKind: { [Op.ne]: 'pipeline' } }, { [Op.and]: [concurrencyGate] }] },
         // One directory, one job at a time — and this is the only place that says so: the worker
         // takes no lock of its own (lib/workspaceRoots.ts). A directory stays held from the claim
         // until the job leaves `leased`/`running`, i.e. until its result arrives, and the worker
@@ -106,6 +116,7 @@ export class AgentJobClaimService {
         conditions.push({ [Op.or]: [{ repositoryId: null }, { repositoryId: { [Op.in]: allowedRepositoryIds } }] });
       }
       if (options.pipelineOnly) conditions.push({ jobKind: 'pipeline' });
+      if (options.deliveryOnly) conditions.push({ jobKind: { [Op.ne]: 'pipeline' } });
       if (gatedKeys.length > 0) {
         // Flat NOT IN over a STRING column — identical in postgres and sqlite. `mixed` is
         // excluded conservatively here; its exact key list is checked in JS below. NULL keys

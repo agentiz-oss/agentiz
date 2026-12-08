@@ -108,6 +108,32 @@ describe('claim: one job per worker directory', () => {
     expect((await lease(worker)).job?.id).toBe(push.id);
   });
 
+  it('hands a push out while every slot is inside an agent run — the 15-minute push_failed on smm-agent', async () => {
+    const worker = await makeWorker('w', { maxConcurrentJobs: 2 });
+    const lease = (w: AgentWorker, lane?: 'delivery') => AgentJobClaimService.claim(w, {
+      mode: 'lease', lockMs: 60_000, leaseTokenHash: 'h', pipelineOnly: false, deliveryOnly: lane === 'delivery',
+    });
+    const ws = (path: string) => ({ snapshot: { stages: [] as unknown[], harnessKeys: ['claude'], workspace: { workerId: worker.id, key: null as string | null, path } } });
+    const { job: a } = await makeRunAndJob(ws('/w/ads'));
+    const { job: b } = await makeRunAndJob(ws('/w/web'));
+    const { job: waiting } = await makeRunAndJob(ws('/w/legal'));
+    expect((await lease(worker)).job?.id).toBe(a.id);
+    expect((await lease(worker)).job?.id).toBe(b.id);
+    const push = await AgentRunJob.create({
+      runId: a.runId, projectId: project.id, jobKind: 'workspace_commit_push', status: 'queued',
+      priority: 50, attempt: 0, availableAt: new Date(Date.now() - 1000), requiredWorkerId: worker.id,
+      snapshot: { jobKind: 'workspace_commit_push', workspace: { workerId: worker.id, key: null, path: '/w/director' } },
+    } as any);
+
+    // The delivery lane never takes an agent run, even with the slots' run still waiting.
+    expect((await lease(worker, 'delivery')).job?.id).toBe(push.id);
+    expect((await lease(worker, 'delivery')).job).toBeNull();
+    // And a running push does not eat an agent slot: still two runs at most.
+    expect((await lease(worker)).job).toBeNull();
+    await a.update({ status: 'succeeded' });
+    expect((await lease(worker)).job?.id).toBe(waiting.id);
+  });
+
   it('does not hold back jobs without a pinned directory', async () => {
     const worker = await makeWorker('w', { maxConcurrentJobs: 3 });
     const { job: a } = await makeRunAndJob();

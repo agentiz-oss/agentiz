@@ -256,6 +256,7 @@ export class AgentWorkerApiService {
       lockMs: DEFAULT_LEASE_MS,
       leaseTokenHash: hashToken(leaseToken),
       pipelineOnly: worker.capabilities?.workspaceGit !== true,
+      deliveryOnly: payload.lane === 'delivery',
     });
 
     if (!job) return null;
