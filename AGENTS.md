@@ -21,6 +21,13 @@
   [`docs/README.md`](docs/README.md) — that index is the only way anybody finds it. Short bullets
   about invariants stay **here**, in these notes; `docs/guides/` is for the long form that would
   drown them.
+- **Task dependencies** (`services/TaskDependencyService.ts`, guide `docs/guides/task-dependencies.md`).
+  A task with an unmet `agentiz_task_dependencies` edge is dropped by every `agentiz.task.trigger`
+  **before** rounds are counted, and is started only by `agentiz.task.released`, emitted once by a
+  conditional `releasedAt` latch — so a graph that starts work needs a `released` input beside
+  `created`. A task created with `waitsFor` is written with its edges in one transaction, and the
+  `created` event waits for the commit (`@AfterCreate` uses `afterCommit`): never create a task and
+  add its edges in two steps. Status writes that bypass instance hooks are caught by the minute sweep.
 - **Neighbouring branches and worktrees are merged, not forgotten.** Several sessions work here at
   once, each in its own branch or worktree, and finished work has repeatedly stayed behind in them —
   committed but never pushed, or pushed to a branch nobody merged. At the start of a piece of work
@@ -289,7 +296,9 @@
   own outcome) and neither does one marked `meta.silent` (the status node's own note); the other
   two are config — `skipIfFlowActive` (checked against `AgentTask.currentWorkflowRunId`, which the
   **run store** maintains, not a node) and `maxRounds` (counted as `AgentWorkflowRun` rows by
-  `taskId` + `specId`, so the number is visible to a person and survives a deploy). Defaults are
+  `taskId` + `specId`, so the number is visible to a person and survives a deploy — but only rows
+  that got past the trigger and `agentiz.task.match`, `countWorkRounds`: a run the filter stopped
+  did no work and is not a round). Defaults are
   strict **only** for the comment input, because no saved graph can already depend on an event that
   did not exist; `created`/`updated` keep `maxRounds: 0` and `skipIfFlowActive: false`, which is
   byte-identical to their pre-existing behaviour, and `humanInTheLoop.test.ts` walks a
