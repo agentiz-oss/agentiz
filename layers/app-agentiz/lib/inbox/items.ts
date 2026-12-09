@@ -133,6 +133,12 @@ export interface InboxGroup {
 export interface InboxRequest {
   askedBy: string | null;
   question: string | null;
+  /**
+   * The short retelling of `question` (≤ 2000 characters) the agent wrote alongside it — what a
+   * client shows first, with the full question behind «Показать полностью». Absent when the agent
+   * wrote none, so a request without it reads exactly as before.
+   */
+  summary?: string;
   options: Array<{ key: string; label: string; hint?: string; recommended?: boolean }>;
   answerKinds: Array<'text' | 'files' | 'voice'>;
   /**
@@ -598,6 +604,7 @@ function requestItem(
     request: {
       askedBy: approval.askedBy ?? null,
       question: approval.question ?? approval.message ?? null,
+      ...(approval.summary ? { summary: approval.summary } : {}),
       options,
       answerKinds: approval.answerKinds ?? ['text'],
       ...(context.requestFiles?.length ? { files: context.requestFiles } : {}),

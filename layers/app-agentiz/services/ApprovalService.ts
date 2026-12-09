@@ -60,6 +60,8 @@ export interface ApprovalRequestInput {
   category?: string | null;
   askedBy?: string | null;
   question?: string | null;
+  /** The short retelling of `question`; see `AgentApprovalRequest.summary`. */
+  summary?: string | null;
   options?: unknown;
   answerKinds?: unknown;
   requestedByRunId?: string | null;
@@ -78,6 +80,12 @@ export interface ApprovalDecisionInput {
 
 /** Tag every task opened by `POST /requests` carries; its answer closes the task. */
 export const HUMAN_REQUEST_TAG = 'human:request';
+
+/**
+ * The ceiling of a request's short retelling (`summary`): what the inbox shows first must be
+ * readable on a phone screen; the whole question stays in `question`.
+ */
+export const REQUEST_SUMMARY_MAX = 2000;
 
 const ANSWER_KINDS: readonly AgentApprovalAnswerKind[] = ['text', 'files', 'voice'];
 const MAX_OPTIONS = 8;
@@ -244,6 +252,7 @@ export class ApprovalService {
       category: input.category?.trim().slice(0, 80) || null,
       askedBy: input.askedBy?.trim().slice(0, 120) || null,
       question: input.question?.trim() || null,
+      summary: input.summary?.trim().slice(0, REQUEST_SUMMARY_MAX) || null,
       options: normalizeOptions(input.options),
       answerKinds: normalizeAnswerKinds(input.answerKinds),
       requestedByRunId: input.requestedByRunId ?? null,
@@ -485,6 +494,7 @@ export class ApprovalService {
       category: approval.category,
       askedBy: approval.askedBy,
       question: approval.question,
+      ...(approval.summary ? { summary: approval.summary } : {}),
       options: approval.options ?? [],
       answerKinds: approval.answerKinds ?? [],
       requestedByRunId: approval.requestedByRunId,

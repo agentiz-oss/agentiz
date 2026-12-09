@@ -13,6 +13,7 @@ import {
   HUMAN_REQUEST_TAG,
   normalizeAnswerKinds,
   normalizeOptions,
+  REQUEST_SUMMARY_MAX,
 } from '../../services/ApprovalService';
 import { describeAttachment } from '../taskAttachments';
 import {
@@ -80,8 +81,10 @@ async function defaultAskedBy(run: AgentRun): Promise<string> {
   return [...new Set(titles)].join(' + ');
 }
 
-function requestDescription(input: { askedBy: string; question: string; options: ReturnType<typeof normalizeOptions> }): string {
-  const lines = [`Спрашивает: **${input.askedBy}**`, '', input.question];
+function requestDescription(input: { askedBy: string; question: string; summary: string; options: ReturnType<typeof normalizeOptions> }): string {
+  const lines = [`Спрашивает: **${input.askedBy}**`, ''];
+  if (input.summary) lines.push(`**Кратко:** ${input.summary}`, '');
+  lines.push(input.question);
   if (input.options?.length) {
     lines.push('', '**Варианты:**');
     for (const option of input.options) {
@@ -110,6 +113,7 @@ async function requestView(approval: AgentApprovalRequest) {
     askedBy: approval.askedBy,
     title: approval.title,
     question: approval.question ?? approval.message,
+    ...(approval.summary ? { summary: approval.summary } : {}),
     options: approval.options ?? [],
     answerKinds: approval.answerKinds ?? [],
     status: approval.status === 'pending' ? 'open' : approval.status,
@@ -137,7 +141,10 @@ async function requestView(approval: AgentApprovalRequest) {
 
 export function mountRequestRoutes(router: Router, limits: { take(run: AgentRun): () => void }): void {
   /**
-   * Ask people: `{question, category, title?, options?, answer?, askedBy?, priority?}`.
+   * Ask people: `{question, category, summary?, title?, options?, answer?, askedBy?, priority?}`.
+   * `summary` = the short retelling people read first (≤ 2000 characters — longer is a 400, so the
+   * agent shortens it in the same turn rather than people getting a cut-off sentence); `question`
+   * stays the full text, one tap away.
    * `options` = `[{key,label,hint?,recommended?}]`; `answer` = what may be attached:
    * `["text","files","voice"]` (default `["text"]`); `files` = what people should *see* before
    * answering — paths in the run's worker directory (`"shots/a.png"` or `{path, label}`), pulled
@@ -148,6 +155,10 @@ export function mountRequestRoutes(router: Router, limits: { take(run: AgentRun)
     const body = (req.body ?? {}) as Record<string, unknown>;
     const question = text(body.question, 20_000);
     if (!question) throw new RequestApiError(400, 'question is required');
+    const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
+    if (summary.length > REQUEST_SUMMARY_MAX) {
+      throw new RequestApiError(400, `summary is ${summary.length} characters — keep the short retelling within ${REQUEST_SUMMARY_MAX}; the full text belongs in question`);
+    }
     const category = text(body.category, 80);
     if (!category) throw new RequestApiError(400, 'category is required — the group people see it under («Решения совета»)');
     const options = normalizeOptions(body.options);
@@ -171,7 +182,7 @@ export function mountRequestRoutes(router: Router, limits: { take(run: AgentRun)
       task = await AgentTaskService.create({
         projectId,
         title,
-        description: requestDescription({ askedBy, question, options }),
+        description: requestDescription({ askedBy, question, summary, options }),
         tags: [HUMAN_REQUEST_TAG, categoryTag(category)],
         priority: typeof body.priority === 'string' ? body.priority : undefined,
         createdBy: 'agent',
@@ -190,6 +201,7 @@ export function mountRequestRoutes(router: Router, limits: { take(run: AgentRun)
       category,
       askedBy,
       question,
+      summary: summary || null,
       options,
       answerKinds,
       requestedByRunId: run.id,

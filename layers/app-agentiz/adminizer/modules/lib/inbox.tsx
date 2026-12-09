@@ -26,6 +26,8 @@ import { cn, toast } from './ui';
 export interface InboxRequest {
   askedBy: string | null;
   question: string | null;
+  /** The agent's short retelling (≤ 2000 characters), shown first; absent ⇒ only the question. */
+  summary?: string;
   options: Array<{ key: string; label: string; hint?: string; recommended?: boolean }>;
   answerKinds: Array<'text' | 'files' | 'voice'>;
   /** Screenshots and recordings the agent showed with its question (pulled from its worker). */
@@ -298,7 +300,17 @@ export function RequestAnswer({ item, onDone }: { item: PanelInboxItem; onDone: 
 
   return (
     <div className="space-y-3">
-      {request.question && (
+      {request.summary ? (
+        <>
+          <div className="whitespace-pre-wrap rounded border bg-muted/30 px-3 py-2 text-sm">{request.summary}</div>
+          {request.question && (
+            <details>
+              <summary className="cursor-pointer text-xs text-muted-foreground">Показать полностью</summary>
+              <div className="mt-1 whitespace-pre-wrap rounded border bg-muted/30 px-3 py-2 text-sm">{request.question}</div>
+            </details>
+          )}
+        </>
+      ) : request.question && (
         <div className="whitespace-pre-wrap rounded border bg-muted/30 px-3 py-2 text-sm">{request.question}</div>
       )}
       {request.files && request.files.length > 0 && <MediaGallery attachments={request.files} />}

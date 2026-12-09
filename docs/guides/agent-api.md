@@ -53,7 +53,7 @@ MCP (`/mcp`) защищён одним ключом `MCP_ADMIN_KEY`: кто ег
 | `PATCH /tasks/:id` | `tags` / `addTags` / `removeTags`, `status` (`new`, `done`, `cancelled`, `ignored`), `title`, `description`, `priority`; каждое изменение пишется в обсуждение |
 | `POST /tasks/:id/comments` | Комментарий от агента |
 | `GET /runs?since=&limit=` | Запуски проекта с токенами и стоимостью, роли каждого — для учёта бюджета |
-| `POST /requests` | Спросить людей: `question`, `category` (группа во «Входящих»), `options`, `answer` (`text`/`files`/`voice`), `askedBy?`, `title?`, `files?` (что показать: пути в папке запуска на воркере — `"shots/a.png"` или `{path, label}`) — заводит задачу-носитель и заявку, ничего не ждёт |
+| `POST /requests` | Спросить людей: `question`, `summary?` (краткий пересказ ≤ 2000 символов — его люди читают первым), `category` (группа во «Входящих»), `options`, `answer` (`text`/`files`/`voice`), `askedBy?`, `title?`, `files?` (что показать: пути в папке запуска на воркере — `"shots/a.png"` или `{path, label}`) — заводит задачу-носитель и заявку, ничего не ждёт |
 | `POST /tasks/:id/files` | Показать на задаче файлы из папки запуска (`{files: [...]}`, как выше): скриншоты отчёта, запись экрана. Байты не загружаются — сервер тянет их с воркера, когда человек откроет ([worker-files.md](worker-files.md)) |
 | `GET /requests?status=open\|answered\|closed&category=&since=` | Запросы проекта с ответами: выбранный вариант, текст (голос уже расшифрован), файлы |
 | `GET /requests/:id` | Один запрос |

@@ -103,6 +103,26 @@ describe('requests to people', () => {
     expect(inboxGroups([item])).toEqual([{ key: 'approval:Решения совета', label: 'Решения совета', count: 1, blocking: 1 }]);
   });
 
+  it('a short retelling travels beside the full question; without one the request reads as before', async () => {
+    const long = 'Подробности. '.repeat(400);
+    const created = await call('POST', '/requests', { category: 'Действия владельца', question: long, summary: 'Отменить лишний запуск?' });
+    expect(created.status).toBe(201);
+    expect(created.json.summary).toBe('Отменить лишний запуск?');
+    const approval = (await AgentApprovalRequest.findByPk(created.json.id))!;
+    const task = await AgentTask.findByPk(created.json.taskId);
+    expect(task?.description).toContain('**Кратко:** Отменить лишний запуск?');
+    expect(approvalItem(approval, { project, task }).request).toMatchObject({ summary: 'Отменить лишний запуск?', question: long.trim() });
+
+    const plain = await call('POST', '/requests', { category: 'Действия владельца', question: 'Q?' });
+    expect('summary' in plain.json).toBe(false);
+    const plainItem = approvalItem((await AgentApprovalRequest.findByPk(plain.json.id))!, { project, task: null });
+    expect(plainItem.request && 'summary' in plainItem.request).toBe(false);
+
+    const tooLong = await call('POST', '/requests', { category: 'X', question: 'Q?', summary: 'x'.repeat(2001) });
+    expect(tooLong.status).toBe(400);
+    expect(tooLong.json.error).toContain('2000');
+  });
+
   it('refuses a request without a question or a category', async () => {
     expect((await call('POST', '/requests', { category: 'X' })).status).toBe(400);
     expect((await call('POST', '/requests', { question: 'Q?' })).status).toBe(400);

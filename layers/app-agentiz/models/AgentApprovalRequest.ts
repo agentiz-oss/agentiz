@@ -140,6 +140,14 @@ export class AgentApprovalRequest extends Model<
   @Column({ type: DataType.TEXT, allowNull: true })
   declare question: CreationOptional<string | null>;
 
+  /**
+   * The short retelling of `question` (≤ `REQUEST_SUMMARY_MAX` characters) — what a person reads
+   * first in the inbox, with the full question one tap away. NULL ⇒ the agent wrote none and the
+   * question is all there is, exactly as before this column existed.
+   */
+  @Column({ type: DataType.TEXT, allowNull: true })
+  declare summary: CreationOptional<string | null>;
+
   /** Answers to pick from. NULL/empty ⇒ the old two buttons, «Принять» / «Отклонить». */
   @Column({ type: DataType.JSONB, allowNull: true })
   declare options: CreationOptional<AgentApprovalOption[] | null>;
