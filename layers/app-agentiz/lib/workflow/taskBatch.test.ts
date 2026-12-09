@@ -13,7 +13,8 @@ import * as agentizModels from '../../models';
 import { AgentProject } from '../../models/AgentProject';
 import { AgentTask } from '../../models/AgentTask';
 import { listTaskAttachments, storeAttachment } from '../taskAttachments';
-import { tasksBatchNode, tasksFinishNode, tasksQuietNode } from './taskBatchNodes';
+import { AgentTaskComment } from '../../models/AgentTaskComment';
+import { publicationDueAt, tasksBatchNode, tasksFinishNode, tasksQuietNode } from './taskBatchNodes';
 import { taskCreateNode } from './nodes';
 
 /**
@@ -207,4 +208,80 @@ describe('agentiz.tasks.batch / agentiz.tasks.finish', () => {
     expect(result.output).toBe('ready');
     expect((result.msg.payload as any).count).toBe(3);
   });
+
+  const minutes = (n: number) => new Date(Date.now() - n * 60_000);
+  async function backdate(item: AgentTask, createdMinutesAgo: number, extra: Record<string, unknown> = {}): Promise<void> {
+    await sequelize.query('UPDATE agentiz_tasks SET createdAt = ? WHERE id = ?', {
+      replacements: [minutes(createdMinutesAgo).toISOString().replace('T', ' ').replace('Z', ' +00:00'), item.id],
+    });
+    if (Object.keys(extra).length) await item.update(extra);
+  }
+  const comment = (taskId: string, authorKind: 'human' | 'agent') =>
+    AgentTaskComment.create({ taskId, authorKind, authorName: 'x', authorId: null, runId: null, body: 'уточнение', meta: { silent: true } } as any);
+
+  it('settleMinutes: takes only tasks nobody has written about for that long; agent comments do not count', async () => {
+    const settled = await task('тихая');
+    const clarified = await task('ещё уточняют');
+    const fresh = await task('только пришла');
+    await backdate(settled, 90);
+    await backdate(clarified, 90);
+    await comment(clarified.id, 'human');
+    await comment(settled.id, 'agent');
+
+    const result = await batch({ minCount: 1, settleMinutes: 60 });
+    expect(result.output).toBe('ready');
+    expect((result.msg.payload as any).sourceTaskIds).toEqual([settled.id]);
+    expect((await fresh.reload()).workflowStatus).toBeNull();
+  });
+
+  const publish = async (config: Record<string, unknown> = {}) =>
+    (await tasksQuietNode.executor!.execute(
+      context({ projectId, tags: 'telegram', windowHours: 24, minCount: 3, ...config }),
+    )) as Result;
+  async function done(title: string, createdMinutesAgo: number, tags = ['telegram']): Promise<AgentTask> {
+    const item = await task(title, { tags });
+    await backdate(item, createdMinutesAgo, { workflowStatus: 'ждёт публикации' });
+    return item;
+  }
+  async function publishedMinutesAgo(n: number): Promise<void> {
+    await task('прошлая', { workflowStatus: 'опубликовано', workflowStatusAt: minutes(n) });
+  }
+
+  it('window: one task waits out its day, three go at once, the umbrella is not counted', async () => {
+    await done('раз', 120);
+    await done('два', 120);
+    await done('сводная', 100, ['batch']);
+    expect((await publish()).output).toBe('wait');
+    await done('три', 61);
+    const result = await publish();
+    expect(result.output).toBe('ready');
+    expect((result.msg.payload as any).count).toBe(4);
+  });
+
+  it('window: a task that came 12 hours after a release leaves 24 hours after that release', async () => {
+    await publishedMinutesAgo(23 * 60);
+    await done('через 12 часов', 11 * 60);
+    expect((await publish()).output).toBe('wait');
+    await sequelize.query('UPDATE agentiz_tasks SET workflowStatusAt = ? WHERE workflowStatus = ?', {
+      replacements: [minutes(25 * 60).toISOString().replace('T', ' ').replace('Z', ' +00:00'), 'опубликовано'],
+    });
+    // The release is now 25 h old and the task (11 h) arrived inside its window: due.
+    expect((await publish()).output).toBe('ready');
+  });
+
+  it('window: after days of silence a new task gets a day of its own', async () => {
+    await publishedMinutesAgo(5 * 24 * 60);
+    const item = await done('после тишины', 23 * 60);
+    expect((await publish()).output).toBe('wait');
+    await backdate(item, 25 * 60);
+    expect((await publish()).output).toBe('ready');
+  });
+
+  it('publicationDueAt spells the rule', () => {
+    const hour = 3_600_000;
+    expect(publicationDueAt(12 * hour, 0, 24 * hour)).toBe(24 * hour);
+    expect(publicationDueAt(100 * hour, 0, 24 * hour)).toBe(124 * hour);
+    expect(publicationDueAt(5 * hour, null, 24 * hour)).toBe(29 * hour);
+  });
 });
+

@@ -97,6 +97,19 @@ export async function batchCandidates(input: {
     .slice(0, input.limit);
 }
 
+/**
+ * When a person last said something about a task: its creation, or the newest human comment.
+ * Agent and system comments do not count — a triage answer must not restart the wait.
+ */
+async function lastHumanWordAt(task: AgentTask): Promise<number> {
+  const comment = await AgentTaskComment.findOne({
+    where: { taskId: task.id, authorKind: 'human' },
+    order: [['createdAt', 'DESC']],
+  });
+  const created = new Date(task.createdAt).getTime();
+  return comment ? Math.max(created, new Date(comment.createdAt).getTime()) : created;
+}
+
 /** The umbrella's description: what the agent reads as its assignment. Exported for tests. */
 export function batchDescription(
   tasks: Array<{ title: string; description: string | null; files: string[] }>,
@@ -185,6 +198,13 @@ export const tasksBatchNode: NodeTypeDefinition = {
         title: 'Или не дольше, часов',
         description: `Если старшая задача ждёт дольше — собрать пачку, сколько бы их ни было. По умолчанию ${DEFAULT_MAX_AGE_HOURS}`,
       },
+      settleMinutes: {
+        type: 'number',
+        title: 'Тишина по задаче, минут',
+        description:
+          'Брать только задачи, о которых человек столько минут ничего не писал (считая с создания).'
+          + ' Пусто или 0 = не ждать',
+      },
       limit: {
         type: 'number',
         title: 'Не больше чем',
@@ -252,14 +272,30 @@ export const tasksBatchNode: NodeTypeDefinition = {
         return wait(`предыдущая пачка ещё в работе (${inFlight} задач «${busyTexts.join('», «')}»)`, { count: 0 });
       }
 
-      const candidates = await batchCandidates({
+      const settleMinutes = positiveNumber(ctx.config.settleMinutes, 0);
+      const found = await batchCandidates({
         projectId,
         tags: stringList(ctx.config.tags),
         excludeTags: batchTags,
-        limit,
+        // The limit is applied after the quiet filter, or twenty busy tasks would hide the rest.
+        limit: settleMinutes > 0 ? CANDIDATE_SCAN : limit,
         readyText: String(ctx.config.readyText ?? '').trim() || null,
       });
-      if (candidates.length === 0) return wait('новых задач нет', { count: 0 });
+      if (found.length === 0) return wait('новых задач нет', { count: 0 });
+
+      let candidates = found;
+      if (settleMinutes > 0) {
+        const quietSince = Date.now() - settleMinutes * 60_000;
+        const settled: AgentTask[] = [];
+        for (const task of found) {
+          if (settled.length >= limit) break;
+          if (await lastHumanWordAt(task) <= quietSince) settled.push(task);
+        }
+        if (settled.length === 0) {
+          return wait(`по задачам ещё пишут: ждём ${settleMinutes} мин тишины`, { count: 0 });
+        }
+        candidates = settled;
+      }
 
       const oldestAgeMs = Date.now() - new Date(candidates[0].createdAt).getTime();
       const oldEnough = oldestAgeMs >= maxAgeHours * 3_600_000;
@@ -326,6 +362,19 @@ export const tasksBatchNode: NodeTypeDefinition = {
 const DEFAULT_QUIET_MINUTES = 60;
 const DEFAULT_READY_TEXT = 'ждёт публикации';
 const DEFAULT_PUBLISHING_TEXT = 'публикуется';
+const DEFAULT_PUBLISHED_TEXT = 'опубликовано';
+
+/**
+ * When what is waiting has to go out under a publication window.
+ *
+ * Releases are at most one window apart while work keeps coming: a task that arrived inside the
+ * window of the previous release leaves with its end. One that arrived after a long silence opens a
+ * window of its own, so that it can still collect company.
+ */
+export function publicationDueAt(firstArrivedAt: number, lastPublishedAt: number | null, windowMs: number): number {
+  if (lastPublishedAt !== null && firstArrivedAt < lastPublishedAt + windowMs) return lastPublishedAt + windowMs;
+  return firstArrivedAt + windowMs;
+}
 
 export const tasksQuietNode: NodeTypeDefinition = {
   type: 'agentiz.tasks.quiet',
@@ -348,6 +397,24 @@ export const tasksQuietNode: NodeTypeDefinition = {
         type: 'number',
         title: 'Затишье, минут',
         description: `Сколько минут не должно появляться новых задач. По умолчанию ${DEFAULT_QUIET_MINUTES}`,
+      },
+      windowHours: {
+        type: 'number',
+        title: 'Окно публикации, часов',
+        description:
+          'Задано — вместо затишья: публикуем через столько часов после прошлой публикации (если первая'
+          + ' ждущая задача пришла внутри этого окна), иначе через столько часов после её появления.'
+          + ' Пусто или 0 = обычное затишье',
+      },
+      minCount: {
+        type: 'number',
+        title: 'Или сразу, когда готово задач',
+        description: 'Только с окном: столько сделанных задач публикуются, не дожидаясь конца окна',
+      },
+      publishedText: {
+        type: 'string',
+        title: 'Статус опубликованных',
+        description: `Только с окном: по нему узнаётся прошлая публикация. По умолчанию «${DEFAULT_PUBLISHED_TEXT}»`,
       },
       readyText: {
         type: 'string',
@@ -386,18 +453,43 @@ export const tasksQuietNode: NodeTypeDefinition = {
       const inFlight = await AgentTask.count({ where: { projectId, workflowStatus: [...busyTexts, publishingText] } });
       if (inFlight > 0) return wait(`работа ещё идёт (${inFlight} задач)`);
 
-      // The newest task that counts as "something new arrived": not the batch umbrella, not one
-      // already handled — just the last thing a person asked for.
-      const recent = await AgentTask.findAll({
-        where: { projectId },
-        order: [['createdAt', 'DESC']],
-        limit: 50,
-      });
-      const latest = recent.find((task) => tags.length === 0 || tagsOf(task).some((tag) => tags.includes(tag)));
-      if (latest) {
-        const quietFor = Date.now() - new Date(latest.createdAt).getTime();
-        if (quietFor < quietMinutes * 60_000) {
-          return wait(`последняя задача ${Math.floor(quietFor / 60_000)} мин назад, ждём ${quietMinutes}`);
+      const windowHours = positiveNumber(ctx.config.windowHours, 0);
+      if (windowHours > 0) {
+        // The umbrella of a batch waits too, but it is not one of the things somebody asked for.
+        const asked = ready.filter((task) => tags.length === 0 || tagsOf(task).some((tag) => tags.includes(tag)));
+        const counted = asked.length > 0 ? asked : ready;
+        const minCount = Math.floor(positiveNumber(ctx.config.minCount, 0));
+        if (minCount === 0 || counted.length < minCount) {
+          const published = await AgentTask.findOne({
+            where: {
+              projectId,
+              workflowStatus: String(ctx.config.publishedText ?? '').trim() || DEFAULT_PUBLISHED_TEXT,
+            },
+            order: [['workflowStatusAt', 'DESC']],
+          });
+          const dueAt = publicationDueAt(
+            new Date(counted[0].createdAt).getTime(),
+            published?.workflowStatusAt ? new Date(published.workflowStatusAt).getTime() : null,
+            windowHours * 3_600_000,
+          );
+          if (Date.now() < dueAt) {
+            return wait(`ждёт ${counted.length}${minCount ? ` из ${minCount}` : ''}, до публикации ${Math.ceil((dueAt - Date.now()) / 60_000)} мин`);
+          }
+        }
+      } else {
+        // The newest task that counts as "something new arrived": not the batch umbrella, not one
+        // already handled — just the last thing a person asked for.
+        const recent = await AgentTask.findAll({
+          where: { projectId },
+          order: [['createdAt', 'DESC']],
+          limit: 50,
+        });
+        const latest = recent.find((task) => tags.length === 0 || tagsOf(task).some((tag) => tags.includes(tag)));
+        if (latest) {
+          const quietFor = Date.now() - new Date(latest.createdAt).getTime();
+          if (quietFor < quietMinutes * 60_000) {
+            return wait(`последняя задача ${Math.floor(quietFor / 60_000)} мин назад, ждём ${quietMinutes}`);
+          }
         }
       }
 
