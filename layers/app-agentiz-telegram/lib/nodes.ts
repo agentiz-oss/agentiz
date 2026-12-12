@@ -5,6 +5,7 @@ import { trackDetachedWork } from '../../app-agentiz/lib/detachedWork';
 import { storeAttachmentFile } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTaskService } from '../../app-agentiz/services/AgentTaskService';
 import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
+import { continuationBlock } from './continuation';
 import { findExistingTask, isClosedForWork, linksOf, saysMore, type ExistingTask, type RememberedFile } from './existingTask';
 import { AgentTaskComment } from '../../app-agentiz/models/AgentTaskComment';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
@@ -305,7 +306,9 @@ export const telegramTaskNode: NodeTypeDefinition = {
         };
       }
 
-      const existing = payload.force ? null : await findExistingTask(batch);
+      // A reply to a published task is a new task on purpose: the file or the «#N» in it must not glue it back.
+      const continues = (batch.messages ?? []).find((message) => message.continuesTaskId)?.continuesTaskId;
+      const existing = payload.force || continues ? null : await findExistingTask(batch);
       if (existing) {
         await addToTask(ctx, batch, existing);
         return {
@@ -325,7 +328,7 @@ export const telegramTaskNode: NodeTypeDefinition = {
         {
           projectId: batch.projectId,
           title,
-          description: `${header}\n\n${batchText(batch.messages ?? [], batch.files)}`,
+          description: `${header}\n\n${continues ? `${await continuationBlock(continues)}\n\n### Новая просьба\n\n` : ''}${batchText(batch.messages ?? [], batch.files)}`,
           tags,
         },
         { id: null, name: 'telegram' },

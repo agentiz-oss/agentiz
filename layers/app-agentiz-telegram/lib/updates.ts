@@ -6,6 +6,7 @@ import { AgentProject } from '../../app-agentiz/models/AgentProject';
 import { AgentTask } from '../../app-agentiz/models/AgentTask';
 import { storeAttachmentFile } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTaskComment } from '../../app-agentiz/models/AgentTaskComment';
+import { isPublished, pickPublishedTask } from './continuation';
 import { isClosedForWork, linksOf, type RememberedFile } from './existingTask';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { AgentTelegramBot } from '../models/AgentTelegramBot';
@@ -258,7 +259,7 @@ export async function handleUpdate(update: Record<string, any>): Promise<UpdateO
       const batch = await joinedBatch(thread);
       if (batch) return force(batch, message);
     }
-    if (thread) return answer(thread, message);
+    if (thread) return replyToThread(chat, thread, message, text);
   }
 
   const asked = questionToBot(message, await botRow());
@@ -273,6 +274,32 @@ export async function handleUpdate(update: Record<string, any>): Promise<UpdateO
   const extracted = extractMessage(message);
   if (!extracted) return 'ignored_empty';
   await appendMessage(chat, extracted);
+  return 'appended';
+}
+
+/**
+ * A reply to something the bot said about a task. Where it goes depends on what became of the task:
+ * not published yet — it is a correction of that very task and goes into its thread (a finished one
+ * included, the next round picks the work up); already published — a new task that carries the old
+ * one's context, because the change is in main and reopening it would rewrite history.
+ * A «published» message lists several tasks: the one named in the reply, else the last.
+ */
+async function replyToThread(chat: AgentTelegramChat, thread: AgentTelegramThread, message: Record<string, any>, text: string): Promise<UpdateOutcome> {
+  const listed = thread.kind === 'published';
+  const task = listed
+    ? await pickPublishedTask((thread.text ?? '').split(',').map((id) => id.trim()).filter(Boolean), text)
+    : await AgentTask.findByPk(thread.taskId);
+  if (!task) return 'ignored';
+  if (!listed && (thread.kind === 'question' || !isPublished(task))) return answer(thread, message);
+
+  const extracted = extractMessage(message);
+  if (!extracted) return 'ignored_empty';
+  await appendMessage(chat, { ...extracted, continuesTaskId: task.id });
+  await reply(
+    thread.chatId,
+    `Задача «${task.title}» уже опубликована — завожу новую, с её контекстом. Если есть что добавить, пишите: соберу сообщения за несколько минут.`,
+    message.message_id,
+  );
   return 'appended';
 }
 
@@ -316,10 +343,17 @@ async function answer(thread: AgentTelegramThread, message: Record<string, any>)
     }
   }
   const text = extracted?.text ?? '';
+  // A task that was already worked on gets the person's word as a correction, with what to do next.
+  const corrected = thread.kind !== 'question' && task.status === 'done';
   const body = [
-    thread.kind === 'question' ? `Ответ на уточнение из Telegram (${author}):` : `Дополнение из Telegram (${author}):`,
+    thread.kind === 'question'
+      ? `Ответ на уточнение из Telegram (${author}):`
+      : corrected ? `Корректировка из Telegram (${author}) к уже сделанной задаче:` : `Дополнение из Telegram (${author}):`,
     text || '(без текста)',
     files.length ? `Файлы: ${files.join(', ')}` : '',
+    corrected
+      ? 'Задача уже была разобрана и сделана, но ещё не опубликована. Проверь, как корректировка ложится на сделанное (результаты прошлых запусков и код в рабочей папке): если неясно — задай уточнение, если ясно — сразу добавь исправления.'
+      : '',
   ].filter(Boolean).join('\n\n');
   // Straight into the model, not AgentTaskService.addComment: that one also starts a pipeline run
   // for a human comment (spec.triggers.humanComment), and what an answer leads to is the graph's

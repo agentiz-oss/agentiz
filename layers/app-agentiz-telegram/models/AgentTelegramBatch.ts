@@ -16,6 +16,8 @@ export interface TelegramBatchMessage {
   text: string;
   /** Addresses hidden behind words (`text_link`): not in `text`, but part of what was sent. */
   links?: string[];
+  /** A reply to a task that is already published: this message is a new task that continues it. */
+  continuesTaskId?: string;
   media: TelegramMediaRef | null;
 }
 

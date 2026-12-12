@@ -279,6 +279,39 @@ describe('telegram bot', () => {
     expect(telegram.sent.at(-1)!.text).toContain('Принял');
   });
 
+  it('a reply about a finished but unpublished task is a correction in that task, and wakes the round', async () => {
+    await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'group', linkedBy: null, isActive: true, lastMessageAt: null });
+    const task = await AgentTask.create({ projectId, externalId: 'local:t2', title: 'Время', status: 'done', workflowStatus: 'ждёт публикации', priority: 'normal', tags: ['telegram'] } as any);
+    await AgentTelegramThread.create({ chatId: String(group.id), messageId: 778, taskId: task.id, kind: 'note', text: 'Время', answeredAt: null });
+
+    expect(await handleUpdate(message({ text: 'ещё секунды', reply_to_message: { message_id: 778 } }))).toBe('answered');
+    expect(await AgentTelegramBatch.count()).toBe(0);
+    const comment = (await AgentTaskComment.findAll({ where: { taskId: task.id } })).find((item) => item.body.includes('ещё секунды'))!;
+    expect(comment.body).toContain('Корректировка из Telegram');
+    expect(comment.body).toContain('ложится на сделанное');
+    expect((comment.meta as any).silent).toBeUndefined();
+  });
+
+  it('a reply about a published task makes a new one that carries the old one\'s context', async () => {
+    await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'group', linkedBy: null, isActive: true, lastMessageAt: null });
+    const old = await AgentTask.create({ projectId, externalId: 'local:t3', title: '№12 · Произвольное время', description: 'Хочу выбирать любое время', status: 'done', workflowStatus: 'опубликовано', priority: 'normal', tags: ['telegram'] } as any);
+    const other = await AgentTask.create({ projectId, externalId: 'local:t4', title: '№11 · Часовой пояс', status: 'done', workflowStatus: 'опубликовано', priority: 'normal', tags: ['telegram'] } as any);
+    await AgentTelegramBatch.create({ chatId: String(group.id), projectId, status: 'closed', openedAt: new Date(), closesAt: new Date(), closedAt: new Date(), taskId: old.id, number: 12, error: null, messages: [], files: null } as any);
+    await AgentTelegramThread.create({ chatId: String(group.id), messageId: 900, taskId: old.id, kind: 'published', text: `${other.id},${old.id}`, answeredAt: null });
+
+    expect(await handleUpdate(message({ text: 'переформат как на админке', reply_to_message: { message_id: 900 } }))).toBe('appended');
+    expect(telegram.sent.at(-1)!.text).toContain('уже опубликована');
+    expect(await AgentTaskComment.count({ where: { taskId: old.id } })).toBe(0);
+    await closeDueBatches(new Date(Date.now() + 6 * 60_000));
+    const done = await telegramTaskNode.executor!.execute(context({}, emitted.at(-1)!.payload)) as { msg: { payload: any }; output?: string };
+    expect(done.output ?? 'out').toBe('out');
+    expect(done.msg.payload.taskId).not.toBe(old.id);
+    const created = (await AgentTask.findByPk(done.msg.payload.taskId))!;
+    expect(created.description).toContain('продолжение задачи №12');
+    expect(created.description).toContain('Хочу выбирать любое время');
+    expect(created.description).toContain('переформат как на админке');
+  });
+
   it('a message that only tags somebody is left alone — no comment, no reply, no batch', async () => {
     await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'group', linkedBy: null, isActive: true, lastMessageAt: null });
     const task = await AgentTask.create({ projectId, externalId: 'local:t1m', title: 'Кнопка', status: 'new', priority: 'normal', tags: ['telegram'] } as any);

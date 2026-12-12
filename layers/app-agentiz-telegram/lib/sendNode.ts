@@ -76,7 +76,7 @@ export const telegramSendNode: NodeTypeDefinition = {
       },
       projectId: { type: 'string', title: 'Проект (id)', description: 'Если в payload нет ни chatId, ни projectId' },
       reply: { type: 'boolean', title: 'Ответом на сообщение', description: 'Ответить на payload.messageId', default: false },
-      thread: { type: 'string', title: 'Ветка', enum: ['', 'note', 'answer'], description: 'Что значит ответ на это сообщение (нужен payload.taskId)' },
+      thread: { type: 'string', title: 'Ветка', enum: ['', 'note', 'answer', 'published'], description: 'Что значит ответ на это сообщение (нужен payload.taskId; для published — payload.sourceTaskIds: ответ заводит продолжение опубликованной задачи)' },
     },
   },
   executor: {
@@ -106,13 +106,17 @@ export const telegramSendNode: NodeTypeDefinition = {
       const replyTo = ctx.config.reply === true && Number.isFinite(Number(payload.messageId)) ? Number(payload.messageId) : undefined;
       const thread = String(ctx.config.thread ?? '').trim();
       const taskId = typeof payload.taskId === 'string' ? payload.taskId : '';
+      const sourceTaskIds = Array.isArray(payload.sourceTaskIds) ? payload.sourceTaskIds.map(String).filter(Boolean) : [];
 
       const sentMessageIds: number[] = [];
       for (const chatId of chatIds) {
         try {
           const sent = await client.sendMessage(chatId, text, replyTo);
           sentMessageIds.push(sent.message_id);
-          if (thread && taskId) {
+          if (thread === 'published' && sourceTaskIds.length > 0) {
+            // A message about several finished tasks: the reply picks one of them (updates.ts).
+            await AgentTelegramThread.create({ chatId, messageId: sent.message_id, taskId: sourceTaskIds[sourceTaskIds.length - 1], kind: thread, text: sourceTaskIds.join(','), answeredAt: null });
+          } else if (thread && taskId) {
             await AgentTelegramThread.create({ chatId, messageId: sent.message_id, taskId, kind: thread, text: text.slice(0, 2000), answeredAt: null });
           }
         } catch (error) {
