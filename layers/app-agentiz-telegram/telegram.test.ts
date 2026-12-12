@@ -312,6 +312,20 @@ describe('telegram bot', () => {
     expect(created.description).toContain('переформат как на админке');
   });
 
+  it('a continuation gets its own batch, and a number outside the published list is looked up, not swapped', async () => {
+    await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'group', linkedBy: null, isActive: true, lastMessageAt: null });
+    const listed = await AgentTask.create({ projectId, externalId: 'local:t5', title: '№11 · А', status: 'done', workflowStatus: 'опубликовано в main', priority: 'normal', tags: ['telegram'] } as any);
+    const older = await AgentTask.create({ projectId, externalId: 'local:t6', title: '№9 · Б', status: 'done', workflowStatus: 'опубликовано', priority: 'normal', tags: ['telegram'] } as any);
+    await AgentTelegramBatch.create({ chatId: String(group.id), projectId, status: 'closed', openedAt: new Date(), closesAt: new Date(), closedAt: new Date(), taskId: older.id, number: 9, error: null, messages: [], files: null } as any);
+    await AgentTelegramThread.create({ chatId: String(group.id), messageId: 901, taskId: listed.id, kind: 'published', text: listed.id, answeredAt: null });
+
+    expect(await handleUpdate(message({ text: 'просто пишу в чат' }))).toBe('appended');
+    expect(await handleUpdate(message({ text: 'по №9 ещё поправь', reply_to_message: { message_id: 901 } }))).toBe('appended');
+    const batches = await AgentTelegramBatch.findAll({ where: { status: 'open' } });
+    expect(batches).toHaveLength(2);
+    expect(batches.find((batch) => batch.messages.some((item) => item.continuesTaskId))!.messages[0].continuesTaskId).toBe(older.id);
+  });
+
   it('a message that only tags somebody is left alone — no comment, no reply, no batch', async () => {
     await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'group', linkedBy: null, isActive: true, lastMessageAt: null });
     const task = await AgentTask.create({ projectId, externalId: 'local:t1m', title: 'Кнопка', status: 'new', priority: 'normal', tags: ['telegram'] } as any);

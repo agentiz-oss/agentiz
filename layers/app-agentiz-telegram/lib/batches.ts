@@ -186,10 +186,16 @@ export async function appendMessage(
   now: Date = new Date(),
 ): Promise<AgentTelegramBatch> {
   return serializedPerChat(chat.chatId, async () => {
-    const open = await AgentTelegramBatch.findOne({
+    const candidate = await AgentTelegramBatch.findOne({
       where: { chatId: chat.chatId, status: 'open', closesAt: { [Op.gt]: now } },
       order: [['openedAt', 'DESC']],
     });
+    // A continuation of a published task is its own batch: another person's words in the same window
+    // must not become part of it, and two continuations of different tasks must not merge.
+    const keyOf = (messages: TelegramBatchMessage[]) => messages.find((item) => item.continuesTaskId)?.continuesTaskId ?? '';
+    const open = candidate && (keyOf(candidate.messages) === (message.continuesTaskId ?? '') || candidate.messages.some((item) => item.messageId === message.messageId))
+      ? candidate
+      : null;
     await chat.update({ lastMessageAt: now });
     if (open) {
       // Telegram re-delivers an update it did not get a 200 for; the same message twice is one.

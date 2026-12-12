@@ -286,11 +286,15 @@ export async function handleUpdate(update: Record<string, any>): Promise<UpdateO
  */
 async function replyToThread(chat: AgentTelegramChat, thread: AgentTelegramThread, message: Record<string, any>, text: string): Promise<UpdateOutcome> {
   const listed = thread.kind === 'published';
-  const task = listed
-    ? await pickPublishedTask((thread.text ?? '').split(',').map((id) => id.trim()).filter(Boolean), text)
-    : await AgentTask.findByPk(thread.taskId);
-  if (!task) return 'ignored';
-  if (!listed && (thread.kind === 'question' || !isPublished(task))) return answer(thread, message);
+  let task: AgentTask | null;
+  if (listed) {
+    task = await pickPublishedTask((thread.text ?? '').split(',').map((id) => id.trim()).filter(Boolean), text);
+    if (!task) return 'ignored';
+  } else {
+    task = await AgentTask.findByPk(thread.taskId);
+    // Everything but a published task keeps the old path, a missing task included.
+    if (!task || thread.kind === 'question' || !isPublished(task)) return answer(thread, message);
+  }
 
   const extracted = extractMessage(message);
   if (!extracted) return 'ignored_empty';
@@ -344,7 +348,7 @@ async function answer(thread: AgentTelegramThread, message: Record<string, any>)
   }
   const text = extracted?.text ?? '';
   // A task that was already worked on gets the person's word as a correction, with what to do next.
-  const corrected = thread.kind !== 'question' && task.status === 'done';
+  const corrected = (thread.kind === 'note' || thread.kind === 'created') && task.status === 'done';
   const body = [
     thread.kind === 'question'
       ? `Ответ на уточнение из Telegram (${author}):`

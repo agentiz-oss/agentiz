@@ -27,7 +27,10 @@ export class AgentTelegramThread extends Model<
   @Column({ type: DataType.STRING, allowNull: false })
   declare taskId: string;
 
-  /** `created` (the «задача создана» note) or `question` (the bot asked something). */
+  /**
+   * `created` (the «задача создана» note), `question` (the bot asked something), `duplicate` (`text` = batch id),
+   * `published` (a message about several finished tasks: `text` = their ids, comma-separated, `taskId` = the last).
+   */
   @Column({ type: DataType.STRING, allowNull: false })
   declare kind: string;
 

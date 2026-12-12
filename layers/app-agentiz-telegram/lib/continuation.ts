@@ -6,8 +6,11 @@ import { referencedNumbers } from './existingTask';
 /** `workflowStatus` the publishing flow writes when the task's change went to main. */
 export const PUBLISHED_STATUS = 'опубликовано';
 
+/** The status is free text of the customer's flow: «опубликовано», «опубликовано в main», «published»… */
+const PUBLISHED_WORDS = /^(?:опубликован|выложен|выпущен|published|released)/iu;
+
 export function isPublished(task: Pick<AgentTask, 'workflowStatus'>): boolean {
-  return String(task.workflowStatus ?? '').trim().toLowerCase() === PUBLISHED_STATUS;
+  return PUBLISHED_WORDS.test(String(task.workflowStatus ?? '').trim());
 }
 
 /**
@@ -21,6 +24,12 @@ export async function pickPublishedTask(ids: string[], text: string): Promise<Ag
     const batches = await AgentTelegramBatch.findAll({ where: { taskId: ids } });
     const hit = batches.find((batch) => batch.number !== null && wanted.includes(batch.number));
     if (hit?.taskId) return AgentTask.findByPk(hit.taskId);
+    // A number outside the list is still the person's word: look it up in the project, never swap it for the last one.
+    const first = await AgentTask.findByPk(ids[0]);
+    if (first) {
+      const named = await AgentTelegramBatch.findOne({ where: { projectId: first.projectId, number: wanted } });
+      if (named?.taskId) return AgentTask.findByPk(named.taskId);
+    }
   }
   return AgentTask.findByPk(ids[ids.length - 1]);
 }
@@ -36,7 +45,9 @@ export async function continuationBlock(taskId: string): Promise<string> {
   if (!task) return '';
   const batch = await AgentTelegramBatch.findOne({ where: { taskId } });
   const comments = await AgentTaskComment.findAll({ where: { taskId }, order: [['createdAt', 'DESC']], limit: 20 });
-  const agent = comments.filter((comment) => comment.authorKind !== 'human').slice(0, 2).reverse();
+  const fromAgents = comments.filter((comment) => comment.authorKind !== 'human' && !(comment.meta as any)?.silent);
+  // What a run wrote beats the flow's own status notes.
+  const agent = [...fromAgents.filter((comment) => comment.runId), ...fromAgents.filter((comment) => !comment.runId)].slice(0, 2).reverse();
   const name = batch?.number ? `№${batch.number}` : `«${task.title}»`;
   return [
     `Это продолжение задачи ${name}: её правки уже опубликованы. Пользователь возвращается к ней с новой просьбой.`,
