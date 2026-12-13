@@ -167,8 +167,8 @@ describe('MobilePushService', () => {
       projectId,
       source: 'codex',
     });
-    expect(message.notification.title).toBe('Починить деплой');
-    expect(message.notification.body).toBe('Какую ветку использовать для релиза?');
+    expect(message.notification.title).toBe('❓ Owned · вопрос');
+    expect(message.notification.body).toBe('Починить деплой\nКакую ветку использовать для релиза?');
     expect(message.android.priority).toBe('HIGH');
     expect(message.android.collapseKey).toBe(`agentiz-run-${runId}`);
     expect(message.apns.headers['apns-collapse-id']).toBe(`agentiz-run-${runId}`);
@@ -191,6 +191,7 @@ describe('MobilePushService', () => {
       runId,
       projectId,
     });
+    expect(message.notification).toEqual({ title: '👀 Owned · ревью', body: 'Починить деплой\nРевизия 1 готова к проверке' });
     expect(message.android.notification.channelId).toBe('agentiz-actions');
     expect(message.android.priority).toBe('HIGH');
     expect(message.apns.payload.aps.sound).toBe('default');
@@ -221,7 +222,7 @@ describe('MobilePushService', () => {
     const message = sendFcmPush.mock.calls[0][0] as any;
     // No `· ` with nothing after it, and the body is not prefixed with the title a second time.
     expect(message.notification).toEqual({
-      title: 'Сервер обновился',
+      title: '🆕 Сервер обновился',
       body: 'Новая версия: bbbbbbbb',
     });
     // FCM data values must be strings; the app opens its feed for an activity with no run.

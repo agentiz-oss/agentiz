@@ -1,18 +1,11 @@
 import type { ActivityEvent, ActivityNotifier } from '../../app-agentiz/lib/activityNotifiers';
+import { composePushText } from '../../app-agentiz/lib/notifications/pushText';
 import { activityTypeDef, ANDROID_CHANNEL_RESULTS } from '../../app-agentiz/lib/notifications/activityTypes';
 import { isInvalidToken, isRetryable, pushFailureOf, type PushMessage, type PushResult } from '../lib/push';
 import { pushConfigured, pushProvider } from '../lib/push/providers';
 import { MobileDevice } from '../models/MobileDevice';
 import { MobileActivityService } from './MobileActivityService';
 import { MobileDeviceService } from './MobileDeviceService';
-
-/** A notification is a preview, not the event: the details are read in the app. */
-const MAX_BODY = 180;
-
-function truncate(text: string, limit: number): string {
-  const clean = text.replace(/\s+/g, ' ').trim();
-  return clean.length <= limit ? clean : `${clean.slice(0, limit - 1)}…`;
-}
 
 /**
  * Turns a feed event into a push on the phones of everybody in the project.
@@ -96,19 +89,15 @@ export class MobilePushService implements ActivityNotifier {
     const message = (badge: number): PushMessage => ({
       // Filled in per device — everything else about the message is the same for all of them.
       token: '',
-      // An installation event has neither a task nor a project to head the card with, so its own
-      // title does that and the body is not prefixed with it a second time.
-      notification: {
-        title: context.taskTitle
-          ? truncate(context.taskTitle, 60)
-          : context.projectName ? `${activity.title} · ${context.projectName}` : activity.title,
-        body: truncate(
-          activity.type === 'interaction.created' || !activity.projectId
-            ? activity.body
-            : `${activity.title}. ${activity.body}`.trim(),
-          MAX_BODY,
-        ),
-      },
+      // Project + kind in the title, task + gist in the body — see composePushText.
+      notification: composePushText({
+        type: activity.type,
+        projectId: activity.projectId,
+        title: activity.title,
+        body: activity.body,
+        projectName: context.projectName,
+        taskTitle: context.taskTitle,
+      }),
       data,
       android: {
         // Waking the device is what an actionable event is for; a silenced one keeps normal
