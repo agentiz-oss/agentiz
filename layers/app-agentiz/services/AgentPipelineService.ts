@@ -21,6 +21,7 @@ import type { FileChange, FileOp } from '../lib/git';
 import { DEFAULT_HOOK_TIMEOUT_SEC, MAX_HOOK_TIMEOUT_SEC, buildHookEnv } from '../lib/hookEnv';
 import { listTaskAttachments } from '../lib/taskAttachments';
 import { harnessColumnValue, harnessKeysForStages } from '../lib/harness';
+import { HarnessPolicyService } from './HarnessPolicyService';
 import { VERDICT_PROMPT_INSTRUCTION, extractVerdict } from '../lib/runVerdict';
 import type { AgentRunVerdict } from '../types/agentiz';
 import { nextScheduleOpen } from '../lib/activeHours';
@@ -94,6 +95,13 @@ export interface RunConversation {
   messages: RunConversationTurn[];
   /** Results of earlier runs, including stage outputs when they exist. */
   priorRuns: Array<Record<string, unknown>>;
+}
+
+/** The role's config as the worker needs it: `harnesses` is the server's menu, not a stage setting. */
+function withoutHarnesses(config: Record<string, unknown> | null | undefined): Record<string, unknown> {
+  if (!config) return {};
+  const { harnesses: _menu, ...rest } = config;
+  return rest;
 }
 
 function renderTemplate(template: string, values: Record<string, string>): string {
@@ -928,8 +936,11 @@ export class AgentWorkerJobBuilder {
     });
     if (!created && job.status === 'released') {
       await job.update({ status: 'queued', availableAt, snapshot, repositoryId, requiredWorkerId, proposalId, harnessKey, scheduleWindow });
+      // The snapshot was rebuilt, so the policy looked at the run again — say what it decided now.
+      await this.logHarnessDecisions(run, snapshot);
     }
     if (created) {
+      await this.logHarnessDecisions(run, snapshot);
       await writeLog(run.id, run.projectId, null, 'info', 'Worker job queued', {
         jobId: job.id,
         ...(workspace ? { workerId: workspace.workerId, workspace: workspace.key, path: workspace.path } : {}),
@@ -973,6 +984,22 @@ export class AgentWorkerJobBuilder {
     return job;
   }
 
+  /**
+   * One run-log line per stage whose harness was *decided* rather than inherited: pinned by a
+   * launch, a tag or a stage, chosen by the policy, or taken from a role that could have run
+   * elsewhere. A role with a single harness and no policy says nothing — that is every run before
+   * this feature, and a line per stage would only bury the useful ones.
+   */
+  private static async logHarnessDecisions(run: AgentRun, snapshot: Record<string, unknown>): Promise<void> {
+    for (const stage of (snapshot.stages as Array<Record<string, any>> | undefined) ?? []) {
+      const harness = stage.harness as { key: string | null; source: string; reason: string; supported: string[] } | undefined;
+      if (!harness || (harness.source === 'role' && (harness.supported?.length ?? 0) < 2)) continue;
+      await writeLog(run.id, run.projectId, null, 'info',
+        `Харнесс этапа ${stage.order} «${stage.agentRoleKey}»: ${harness.key ?? '—'} — ${harness.reason}`,
+        { stage: stage.order, harness: harness.key, source: harness.source, supported: harness.supported });
+    }
+  }
+
   static async buildSnapshot(run: AgentRun): Promise<Record<string, unknown>> {
     const [task, project] = await Promise.all([
       AgentTask.findByPk(run.taskId),
@@ -984,8 +1011,21 @@ export class AgentWorkerJobBuilder {
     const override = run.executorOverride?.executorKey
       ? await this.resolveExecutorOverride(run.executorOverride, project.id)
       : null;
-    const stages = await Promise.all(orderedStages(run.pipelineSnapshot).map(async (stage, index) => {
+    // Which harness each stage launches, decided once for the whole run (lib/harnessPolicy.ts): the
+    // launch, the task's `engine:` tag, the stage, then the project's policy, then the role itself.
+    // Sequential inside, because a reviewer may be asked to differ from the stage before it.
+    const orderedSpecStages = orderedStages(run.pipelineSnapshot);
+    const specSource = run.pipelineSnapshot.source;
+    const harnessPlan = await HarnessPolicyService.plan({
+      projectId: project.id,
+      taskTags: task.tags ?? [],
+      stages: orderedSpecStages,
+      workerId: run.executorOverride?.workerId ?? (isWorkspaceSource(specSource) ? specSource!.workspace.workerId : null),
+      override: run.executorOverride ?? null,
+    });
+    const stages = await Promise.all(orderedSpecStages.map(async (stage, index) => {
       const role = await AgentRole.findOne({ where: { projectId: project.id, key: stage.agentRoleKey } });
+      const stageHarness = harnessPlan.stages[index];
       const execution = await AgentStageExecution.findOne({ where: { runId: run.id, stageIndex: index } });
       // Only a verdict stage's prompt carries the marker instruction — a role that never asks for
       // one must not be told a format it doesn't need.
@@ -1009,13 +1049,18 @@ export class AgentWorkerJobBuilder {
           // Most specific first: what a person picked for this launch, then the spec's own
           // per-stage override, then the role — so one role can run under different models across
           // stages/pipelines without cloning it, and a manual launch can still overrule both.
-          model: run.executorOverride?.model ?? stage.model ?? role?.model ?? null,
+          model: HarnessPolicyService.modelFor(stageHarness, stage, role, run.executorOverride ?? null),
           // Nothing but a manual launch sets this today; absent leaves the CLI's own default, which
           // is what every run did before the field existed.
-          reasoningLevel: run.executorOverride?.reasoningLevel ?? null,
+          reasoningLevel: HarnessPolicyService.reasoningFor(stageHarness, run.executorOverride ?? null),
           allowedTools: role?.allowedTools ?? [],
-          config: override ? { ...(role?.config ?? {}), acpCommand: override.acpCommand } : role?.config ?? {},
+          config: override
+            ? { ...withoutHarnesses(role?.config), acpCommand: override.acpCommand }
+            : { ...withoutHarnesses(role?.config), ...(stageHarness.acpCommand ? { acpCommand: stageHarness.acpCommand } : {}) },
         },
+        // Why this harness, for the run log and the panel. The worker ignores it: what it launches
+        // is `agent.config.acpCommand`, and nothing else about the choice reaches it.
+        harness: { key: stageHarness.harness, source: stageHarness.source, reason: stageHarness.reason, supported: stageHarness.supported },
       };
     }));
 

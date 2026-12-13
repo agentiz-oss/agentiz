@@ -28,6 +28,22 @@ describe('normalizeRunOverride', () => {
   });
 });
 
+describe('normalizeRunOverride: harness', () => {
+  it('keeps a harness choice without pinning a worker, lower-cased', () => {
+    expect(normalizeRunOverride({ harness: ' Codex ' })).toEqual({ harness: 'codex' });
+    expect(normalizeRunOverride({ harness: 'codex', model: 'gpt-5.5' })).toEqual({ harness: 'codex', model: 'gpt-5.5' });
+  });
+
+  it('refuses a harness that is not a key, and a harness together with an executor', () => {
+    expect(() => normalizeRunOverride({ harness: 'Claude Code' })).toThrow(RunOverrideError);
+    expect(() => normalizeRunOverride({ harness: 'codex', workerId: 'w1', executorKey: 'codex' })).toThrow(/cannot be combined/);
+  });
+
+  it('names the harness in the launch comment', () => {
+    expect(describeRunOverride({ harness: 'codex', model: 'gpt-5.5' })).toBe(' (харнесс codex, gpt-5.5)');
+  });
+});
+
 describe('the catalogue', () => {
   it('names the harness of a configured command through the one derivation', () => {
     expect(harnessKeyForCommand(['npx', '@agentclientprotocol/claude-agent-acp'])).toBe('claude');

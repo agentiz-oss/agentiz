@@ -1301,3 +1301,13 @@ checks, publishes no branch image), `gh workflow run container.yml --ref <branch
   and nothing is committed, pushed or opened. Both result paths check it —
   `AgentPipelineService` (in-process) and `AgentWorkerApiService` (remote worker) — through
   `AgentPipelineService.verdictBlocksDelivery`; a third place that applies a final action must too.
+- Which harness (Claude Code, Codex, …) a stage runs under is decided **once, when the run is queued**
+  (`AgentWorkerJobBuilder.buildSnapshot` → `HarnessPolicyService.plan` → `chooseStageHarness` in
+  `lib/harnessPolicy.ts`), strongest first: the launch's `harness`, the task's `engine:<key>` tag,
+  `stages[].harness`, the project's `harnessPolicy`, the role's own `config.acpCommand`. The worker
+  never sees the policy — it launches `agent.config.acpCommand` from the snapshot. A role declares
+  the other harnesses it can run under in `config.harnesses` (validated on save: a variant's command
+  must derive the same key it is filed under, because gating and subscriptions are scoped by that
+  key). A model written for one harness (`AgentRole.model`, `stages[].model`) is never carried to
+  another. Anything new that picks a harness goes through `chooseStageHarness`, not a second copy of
+  the order. Long form: [`docs/guides/harness-policy.md`](docs/guides/harness-policy.md).

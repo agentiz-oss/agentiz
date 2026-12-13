@@ -225,6 +225,12 @@
           "minLength": 1,
           "description": "Overrides the role's own model for this stage only. Absent = the role's model (unchanged behaviour for every spec written before this field). Free-form: the executor resolves it, e.g. an Anthropic model id like claude-opus-5."
         },
+        "harness": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$",
+          "description": "Which harness runs this stage: a key from the role's config.harnesses (or the role's own harness), or \"auto\" to leave it to the project's harnessPolicy. Absent = the policy decides when the project has an enabled one, otherwise the role's own harness (unchanged behaviour for every spec written before this field). A stage `model` applies only while the stage runs under the role's own harness."
+        },
         "onFail": {
           "type": "string",
           "enum": ["stop", "continue"],

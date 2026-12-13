@@ -1,11 +1,12 @@
-import { Table, Column, Model, DataType, HasMany, Default, AfterCreate, AfterUpdate } from 'sequelize-typescript';
+import { Table, Column, Model, DataType, HasMany, Default, AfterCreate, AfterUpdate, BeforeValidate } from 'sequelize-typescript';
 import { InferAttributes, InferCreationAttributes, CreationOptional, Sequelize, ModelStatic, Model as SequelizeModel, Transaction } from 'sequelize';
 import { randomUUID } from 'crypto';
 import { AdminizerField, AdminizerModel } from '@nodeknit/app-adminizer';
 import { AgentRole } from './AgentRole';
 import { PipelineSpec } from './PipelineSpec';
 import { AgentTask } from './AgentTask';
-import type { GitProviderType, AgentProjectRepoConfig, AgentProjectTrackerConfig, AgentProjectSecrets } from '../types/agentiz';
+import type { GitProviderType, AgentProjectRepoConfig, AgentProjectTrackerConfig, AgentProjectSecrets, HarnessPolicy } from '../types/agentiz';
+import { coerceHarnessPolicy, validateHarnessPolicy } from '../lib/harnessPolicy';
 
 @AdminizerModel({
   model: 'AgentProject',
@@ -71,6 +72,28 @@ export class AgentProject extends Model<InferAttributes<AgentProject>, InferCrea
   })
   @Column({ type: DataType.JSONB, allowNull: true })
   declare secrets: AgentProjectSecrets | null;
+
+  @AdminizerField({
+    title: 'Harness Policy',
+    type: 'jsoneditor',
+    tooltip: '{ enabled, rules?: [{ when?: { roles?, tags?, stageRoles?, verdict? }, use: "claude" | { prefer | balance: [...], differFromPrevious? } }], default?, limits?: { "<harness>": { "<window key>": percent } } } — which harness (Claude, Codex, …) runs a stage when the stage does not pin one. See docs/guides/harness-policy.md.',
+    views: { list: false, add: true, edit: true },
+  })
+  @Column({ type: DataType.JSONB, allowNull: true })
+  declare harnessPolicy: HarnessPolicy | null;
+
+  /**
+   * Reject a policy that would choose nothing or throw at queue time, in every write path (MCP
+   * `agentiz.manage`, Adminizer's CRUD, the assistant). The generic JSON editors hand the column
+   * over as a string, so normalise first, as `PipelineSpec.validateSpec` does.
+   */
+  @BeforeValidate
+  static validateHarnessPolicyColumn(project: AgentProject): void {
+    if (project.harnessPolicy === null || project.harnessPolicy === undefined) return;
+    const raw = coerceHarnessPolicy(project.harnessPolicy);
+    if (raw === null || raw === '') { project.harnessPolicy = null; return; }
+    project.harnessPolicy = validateHarnessPolicy(raw);
+  }
 
   @AdminizerField({ title: 'Active', type: 'boolean', views: { list: true, add: true, edit: true } })
   @Default(true)

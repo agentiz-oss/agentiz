@@ -68,7 +68,7 @@ function serialise(entity: ManagedEntity, record: any): Record<string, unknown> 
 const definitions: Record<ManagedEntity, { model: any; fields: readonly string[]; order: [string, string][] }> = {
   project: {
     model: AgentProject,
-    fields: ['name', 'slug', 'description', 'repoProvider', 'repoConfig', 'trackerConfig', 'secrets', 'isActive', 'ownerId'],
+    fields: ['name', 'slug', 'description', 'repoProvider', 'repoConfig', 'trackerConfig', 'secrets', 'harnessPolicy', 'isActive', 'ownerId'],
     order: [['createdAt', 'DESC']],
   },
   role: {

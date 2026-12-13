@@ -142,6 +142,13 @@ export function pipelineGuard(
   const knownRuntimes = [...existing, ...(old ? [old] : [])].flatMap((other) => (other.stages ?? []).map((stage) => stage.runtime));
   const newRuntime = (spec.stages ?? []).find((stage) => !knownRuntimes.some((runtime) => same(runtime, stage.runtime)));
   if (newRuntime) reasons.push(`среда выполнения стадии «${newRuntime.role}» (runtime) — такой нет в проекте`);
+
+  // Which harness a stage runs under is which subscription pays for it — the same kind of choice as
+  // an expensive model, so a pinned harness is the board's. Compared per stage position, so a
+  // pipeline that already pinned one keeps it through unrelated edits.
+  const pinned = new Map((old?.stages ?? []).map((stage) => [stage.order, stage.harness ?? null]));
+  const repinned = (spec.stages ?? []).filter((stage) => (stage.harness ?? null) !== (pinned.get(stage.order) ?? null));
+  if (repinned.length) reasons.push(`харнесс стадии «${repinned[0].role}» (harness) — это выбор подписки`);
   return reasons;
 }
 

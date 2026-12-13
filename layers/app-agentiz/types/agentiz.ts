@@ -291,9 +291,81 @@ export type AgentReasoningLevel = 'low' | 'medium' | 'high' | 'xhigh';
 export interface AgentRunExecutorOverride {
   workerId?: string;
   executorKey?: string;
+  /**
+   * Run every stage of this launch under this harness (`claude`, `codex`, …), taken from the
+   * variants the roles declare in `config.harnesses` (see `lib/harnessPolicy.ts`). Unlike
+   * `executorKey` it names no worker and no command — it only selects among what an administrator
+   * already configured on the role — so it pins nothing. The strongest of the harness selectors:
+   * it beats the task's `engine:` tag, the stage's `harness` and the project's policy.
+   */
+  harness?: string;
   /** Overrides `spec.stages[].model` and the role's model for this run only. */
   model?: string;
   reasoningLevel?: AgentReasoningLevel;
+}
+
+/**
+ * One harness a role can run under, declared in `AgentRole.config.harnesses[<key>]`. The role keeps
+ * one prompt; only *how it is launched* differs. `acpCommand` must be a command whose harness key
+ * (`lib/harness.ts`) equals `<key>` — validated on save, because capacity gating works by that key.
+ */
+export interface RoleHarnessVariant {
+  acpCommand: string[];
+  /** The model id this harness understands. Absent = the harness's own default (never the role's model). */
+  model?: string;
+  reasoningLevel?: AgentReasoningLevel;
+}
+
+export type RoleHarnesses = Record<string, RoleHarnessVariant>;
+
+/** Which stages a policy rule is about. Every given condition must hold; none given = every stage. */
+export interface HarnessRuleWhen {
+  /** `stages[].agentRoleKey` is one of these. */
+  roles?: string[];
+  /** The task carries at least one of these tags (case-insensitive). */
+  tags?: string[];
+  /** `stages[].role` (the display name: `do`, `review`, …) is one of these. */
+  stageRoles?: string[];
+  /** `true` = only stages that ask for a verdict (reviewers); `false` = only the others. */
+  verdict?: boolean;
+}
+
+/**
+ * What a rule or the default does. A bare string is `{ prefer: [key] }`.
+ *
+ * `prefer` walks its list and takes the first harness that may take work now; `balance` takes the
+ * one furthest below its caps. A harness "may take work" when the role supports it, its binding is
+ * not gated (exhausted, disabled, needs login) and none of its `limits` windows is at its cap.
+ */
+export interface HarnessChoice {
+  prefer?: string[];
+  balance?: string[];
+  /** Prefer a harness other than the previous stage's — a reviewer on a different model than the author. */
+  differFromPrevious?: boolean;
+}
+
+export interface HarnessPolicyRule {
+  when?: HarnessRuleWhen;
+  use: string | HarnessChoice;
+  /** Shown in the run log next to the decision. */
+  note?: string;
+}
+
+/**
+ * A project's logic for choosing a harness, stored on `AgentProject.harnessPolicy` and evaluated
+ * when a run is queued (`services/HarnessPolicyService.ts`). Rules are tried in order, first match
+ * wins; `default` covers the rest; with neither, the role's own harness runs, as without a policy.
+ */
+export interface HarnessPolicy {
+  enabled: boolean;
+  rules?: HarnessPolicyRule[];
+  default?: string | HarnessChoice;
+  /**
+   * Caps per harness and window key, in percent used: `{ claude: { "5h": 75, weekly: 80 },
+   * codex: { "codex:primary": 70 } }`. Window keys are the ones `agentiz.capacity` prints. A window
+   * the subscription never reported is not capped.
+   */
+  limits?: Record<string, Record<string, number>>;
 }
 
 /**
@@ -349,6 +421,14 @@ export interface PipelineStageDef {
    * this is free-form text rather than an enum here.
    */
   model?: string;
+  /**
+   * Which harness runs this stage: a key from the role's `config.harnesses` (or the role's own
+   * harness), or `auto` to leave the choice to the project's harness policy. Absent = the policy
+   * decides when the project has an enabled one, otherwise the role's own harness — what every spec
+   * written before this field did. A `model` set on the stage applies only while the stage runs
+   * under the role's own harness: a Claude model id means nothing to Codex.
+   */
+  harness?: string;
   onFail: StageFailurePolicy;
   /**
    * Ask this stage's agent for a machine-readable `AGENTIZ_VERDICT: pass|fail — reason` marker

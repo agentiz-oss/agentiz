@@ -9,6 +9,7 @@
  * gates that run under.
  */
 import type { AgentReasoningLevel, AgentRunExecutorOverride } from '../types/agentiz';
+import { HARNESS_KEY_PATTERN } from './harnessPolicy';
 import { harnessKeyForStage } from './harness';
 
 export const REASONING_LEVELS: AgentReasoningLevel[] = ['low', 'medium', 'high', 'xhigh'];
@@ -101,6 +102,7 @@ export class RunOverrideError extends Error {}
 export function normalizeRunOverride(input: {
   workerId?: unknown;
   executorKey?: unknown;
+  harness?: unknown;
   model?: unknown;
   reasoningLevel?: unknown;
 } | null | undefined): AgentRunExecutorOverride | null {
@@ -110,7 +112,16 @@ export function normalizeRunOverride(input: {
   const executorKey = text(input.executorKey);
   const model = text(input.model);
   const reasoningLevel = text(input.reasoningLevel);
+  const harness = text(input.harness).toLowerCase();
 
+  if (harness && !HARNESS_KEY_PATTERN.test(harness)) {
+    throw new RunOverrideError('harness must be a harness key: lower-case letters, digits, "_" and "-"');
+  }
+  if (harness && executorKey) {
+    // An executor names its own command, so it already decides the harness; asking for both is a
+    // contradiction to report, not one to resolve silently in somebody's favour.
+    throw new RunOverrideError('harness and executorKey cannot be combined: an executor already fixes the command');
+  }
   if ((workerId && !executorKey) || (!workerId && executorKey)) {
     throw new RunOverrideError('workerId and executorKey must be provided together');
   }
@@ -126,6 +137,7 @@ export function normalizeRunOverride(input: {
     override.workerId = workerId;
     override.executorKey = executorKey;
   }
+  if (harness) override.harness = harness;
   if (model) override.model = model;
   if (reasoningLevel) override.reasoningLevel = reasoningLevel as AgentReasoningLevel;
   return Object.keys(override).length ? override : null;
@@ -139,6 +151,7 @@ export function describeRunOverride(override: AgentRunExecutorOverride | null): 
   if (!override) return '';
   const parts = [
     override.executorKey,
+    override.harness ? `харнесс ${override.harness}` : null,
     override.model,
     override.reasoningLevel ? REASONING_LEVEL_TITLES[override.reasoningLevel].toLowerCase() : null,
   ].filter((part): part is string => !!part);

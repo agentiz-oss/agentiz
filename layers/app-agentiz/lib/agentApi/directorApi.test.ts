@@ -322,6 +322,14 @@ describe('config guards', () => {
     expect(pipelineGuard(ctx, { id: 's', spec: granted }, { id: 's', spec: { ...granted, hooks: { before: [{ run: 'rm -rf /' }] } } }, [])).toHaveLength(1);
   });
 
+  it('leaves the choice of a stage\'s harness (which subscription pays) to the board', () => {
+    const base = { stages: [stage], finalAction: { type: 'comment_only' }, source: { type: 'worker_workspace', workspace: { workerId: 'w', path: '/a' } } } as any;
+    const pinned = { ...base, stages: [{ ...stage, harness: 'codex' }] };
+    expect(pipelineGuard(ctx, { id: 's', spec: base }, { id: 's', spec: pinned }, [])).toEqual([expect.stringContaining('харнесс стадии')]);
+    expect(pipelineGuard(ctx, { id: 's', spec: pinned }, { id: 's', spec: { ...pinned, finalAction: { type: 'none' } } }, [])).toEqual([]);
+    expect(pipelineGuard(ctx, { id: 's', spec: pinned }, { id: 's', spec: base }, [])).toHaveLength(1);
+  });
+
   it('refuses a flow that runs another project\'s pipeline', () => {
     const graph = { nodes: [{ id: 'p', type: 'agentiz.pipeline', config: { specId: 'foreign' } }] };
     expect(workflowGuard(ctx, null, graph, new Set(['mine']))).toHaveLength(1);

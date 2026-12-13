@@ -1,8 +1,9 @@
-import { Table, Column, Model, DataType, BelongsTo, ForeignKey, Default } from 'sequelize-typescript';
+import { Table, Column, Model, DataType, BelongsTo, ForeignKey, Default, BeforeValidate } from 'sequelize-typescript';
 import { InferAttributes, InferCreationAttributes, CreationOptional } from 'sequelize';
 import { randomUUID } from 'crypto';
 import { AdminizerField, AdminizerModel } from '@nodeknit/app-adminizer';
 import { AgentProject } from './AgentProject';
+import { assertValidRoleHarnesses } from '../lib/harnessPolicy';
 
 /**
  * Catalog of reusable agent role definitions, scoped to a project. A PipelineSpec's stages
@@ -48,9 +49,23 @@ export class AgentRole extends Model<InferAttributes<AgentRole>, InferCreationAt
   @Column({ type: DataType.JSONB, allowNull: true })
   declare allowedTools: string[] | null;
 
-  @AdminizerField({ title: 'Extra Config', type: 'jsoneditor', views: { list: false, add: true, edit: true } })
+  @AdminizerField({
+    title: 'Extra Config',
+    type: 'jsoneditor',
+    tooltip: '{ executor, acpCommand, harnesses?: { "<harness>": { acpCommand, model?, reasoningLevel? } } } — `harnesses` lists the other harnesses (Codex, …) this role can run under; the project\'s harness policy chooses among them.',
+    views: { list: false, add: true, edit: true },
+  })
   @Column({ type: DataType.JSONB, allowNull: true })
   declare config: Record<string, unknown> | null;
+
+  /** A harness variant that does not launch the harness it is named after would be gated by the wrong subscription. */
+  @BeforeValidate
+  static validateHarnesses(role: AgentRole): void {
+    if (typeof role.config === 'string') {
+      try { role.config = JSON.parse(role.config); } catch { return; }
+    }
+    assertValidRoleHarnesses(role.config);
+  }
 
   @Column({ type: DataType.DATE, defaultValue: DataType.NOW })
   declare createdAt: Date;
