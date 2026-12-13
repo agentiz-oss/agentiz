@@ -256,7 +256,7 @@ export class AgentCapacityService {
     if (!subscription) {
       subscription = await AgentHarnessSubscription.create({
         name: `${worker.name}/${harnessKey}`,
-        provider: harnessKey === 'claude' ? 'anthropic' : harnessKey === 'codex' ? 'openai' : 'other',
+        provider: harnessKey === 'claude' ? 'anthropic' : harnessKey === 'codex' ? 'openai' : harnessKey === 'agy' ? 'google' : 'other',
         authKind: 'subscription',
       });
       await binding.update({ subscriptionId: subscription.id });

@@ -48,6 +48,11 @@ export function harnessKeyForStage(agent: StageAgentRef | null | undefined): str
   const command = commandText(agent.config?.acpCommand);
   if (command.includes('claude-agent-acp')) return 'claude';
   if (command.includes('codex-acp') || command.includes('agentiz_worker.codex_acp')) return 'codex';
+  // Antigravity's own CLI (`agy acp`, Gemini). The generic fallback below would also name it `agy`,
+  // but only because the first word happens to be the executable — a path (`/home/u/.local/bin/agy`)
+  // or `npx -y agy` reaches the same key only through that accident, so the spelling is pinned here
+  // where the other two are, next to the comment that says every spelling must map to one key.
+  if (/(^|[\s/])agy(\s|$)/.test(command)) return 'agy';
   if (command) return sanitizePackageName(command);
   return null;
 }

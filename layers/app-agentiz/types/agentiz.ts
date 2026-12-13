@@ -185,7 +185,7 @@ export interface AgentWorkerCapabilities {
 }
 
 /** Provider brand of a harness subscription — picks the icon and the provider plugin. */
-export type HarnessSubscriptionProvider = 'anthropic' | 'openai' | 'other';
+export type HarnessSubscriptionProvider = 'anthropic' | 'openai' | 'google' | 'other';
 
 /**
  * How the account authenticates, because the limit regimes differ in kind: a `subscription`

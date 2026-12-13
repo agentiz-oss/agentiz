@@ -150,7 +150,7 @@ export class AgentWorker extends Model<InferAttributes<AgentWorker>, InferCreati
   @AdminizerField({
     title: 'Manual executors',
     type: 'jsoneditor',
-    tooltip: 'Runners that may be selected when manually starting a pipeline: [{ key: "claude", title: "Claude", acpCommand: ["npx", "-y", "@agentclientprotocol/claude-agent-acp"] }, { key: "codex", title: "Codex", acpCommand: ["npx", "-y", "@agentclientprotocol/codex-acp"] }]. The command is configured by an administrator, never accepted from the launch form.',
+    tooltip: 'Runners that may be selected when manually starting a pipeline: [{ key: "claude", title: "Claude", acpCommand: ["npx", "-y", "@agentclientprotocol/claude-agent-acp"] }, { key: "codex", title: "Codex", acpCommand: ["npx", "-y", "@agentclientprotocol/codex-acp"] }, { key: "agy", title: "Antigravity", acpCommand: ["agy", "acp"] }]. The command is configured by an administrator, never accepted from the launch form.',
     views: { list: false, add: false, edit: false },
   })
   @Column({ type: DataType.JSONB, allowNull: true })

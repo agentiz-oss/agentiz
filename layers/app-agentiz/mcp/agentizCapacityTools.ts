@@ -42,7 +42,7 @@ const reportHarnessUsageTool: IMcpTool = {
     properties: {
       workerId: { type: 'string' },
       subscriptionId: { type: 'string' },
-      harnessKey: { type: 'string', description: 'Normalized key: claude, codex, …' },
+      harnessKey: { type: 'string', description: 'Normalized key: claude, codex, agy, …' },
       raw: { description: 'Provider-specific payload; needs a registered provider with interpretReport.' },
       snapshot: {
         type: 'object',

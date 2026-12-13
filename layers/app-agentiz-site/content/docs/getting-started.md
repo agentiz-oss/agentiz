@@ -102,7 +102,7 @@ Python 3.11+, Node.js/npm (agents are started through `npx`) and, for containeri
    agentiz-worker install-service
    ```
 
-The worker shows up as *online* in the panel. Log in to your agent CLIs (`claude`, `codex`)
+The worker shows up as *online* in the panel. Log in to your agent CLIs (`claude`, `codex`, `agy`)
 **as the same Unix user** the worker runs as — the worker uses their existing login and never
 sends credentials to the server.
 

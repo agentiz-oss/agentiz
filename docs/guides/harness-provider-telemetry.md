@@ -16,7 +16,7 @@ Core получает этот запрос в `AgentWorkerApiService.reportHarn
 коллекции `harnessLimitProviders` и передаёт нормализованный snapshot в
 `AgentCapacityService.applySnapshot`. Там появляются `AgentHarnessUsageSample` и cached windows
 подписки; там же работают общие stop policy, claim gate и повторная постановка отложенного job.
-Core намеренно не знает форматов Claude, Codex или будущего провайдера.
+Core намеренно не знает форматов Claude, Codex, Antigravity или будущего провайдера.
 
 У подписки есть две разные отметки времени. `lastSignalAt` подтверждает, что воркер всё ещё
 присылает телеметрию, и движется с каждым report. `lastLimitChangeAt` меняется только при смене
@@ -36,8 +36,9 @@ heartbeat читался как смена квоты, и панель вечн�
 Провайдер, у которого дрожание крупнее минуты, обязан округлить `resetsAt` у себя в
 `interpretReport`: допуск в ядре — общий контракт, а не место для частного диалекта.
 
-Словарь конкретного поставщика находится в отдельном layer: `app-agentiz-claude-limits` и
-`app-agentiz-codex-limits` публикуют `HarnessLimitProvider` через `@Collection`. Его
+Словарь конкретного поставщика находится в отдельном layer: `app-agentiz-claude-limits`,
+`app-agentiz-codex-limits` и `app-agentiz-agy-limits` публикуют `HarnessLimitProvider` через
+`@Collection`. Его
 `interpretReport` превращает `raw` в `{ key, label, usedPercent, resetsAt }`, сохраняя неизвестные
 поля в `meta`; `classifyFailure` переводит только документированные тексты отказа ACP в
 `exhausted` или `throttled`. Обычная ошибка агента не должна быть лимитом только потому, что
@@ -74,6 +75,26 @@ HTTP к внутреннему backend и не отправляет credential �
 `rateLimitsByLimitId` приводятся в generic windows слоем
 `layers/app-agentiz-codex-limits/lib/codexLimitProvider.ts`; bucket не связывается с моделью,
 поскольку это неустойчивый внешний контракт. API-key режим не образует subscription windows.
+
+Antigravity (`agy`, Gemini) устроен по тому же образцу, с тремя отличиями, которые легко
+потерять. **Квота читается через CLI**: `agy usage --json` отдаёт `command.data.groups[].buckets[]`
+(`remaining_fraction`, `reset_time`, `window`), воркер шлёт этот блок как есть, а слой
+`app-agentiz-agy-limits` переводит `remaining_fraction` в «израсходовано» (`usedPercent`, два знака)
+и ставит `meter: 'remaining'` — консоль `agy` сама печатает «Weekly Limit Remaining 98%». Ключом
+окна служит `bucket.id` (`gemini-weekly`), группа добавляется к нему только при совпадении, потому
+что именно этот ключ пишут в `stopPolicy` и `limits`. **Вход без учётки не ошибка, а предложение с
+кодом 0**: `agy usage --json` без входа печатает «Please sign in…» вместо JSON, поэтому сборщик
+проверяет форму ответа, а не код возврата, и молчит; причину называет проба
+`agy login --status` (`AUTH_PROBES['agy']`), которой разрешено сказать `expired` только при коде 1
+**и** словах «not signed in». **Нет окна «побудки»**: у `agy` недельное окно, у него нет сессии,
+которую можно открыть заранее, поэтому в `POKERS` его нет и `openWindow` для него ничего не делает.
+Подписка, рождённая отчётом `agy`, получает провайдера `google`.
+
+Распознавание отказов этапа в этом слое намеренно узкое и опирается на формулировки, найденные в
+самом CLI (`Authentication expired. Please log back in.`, `Run 'agy login'`,
+`NON_RETRYABLE_QUOTA_EXCEEDED`, `5-hour usage limit reached`, `exhausted your capacity`), а не на
+общие слова: «authentication required» говорит и git-remote, «Disk quota exceeded» — и сама ОС, и
+ни то ни другое не должно закрыть Gemini-ворота машины.
 
 При диагностике сначала смотрят, есть ли после одного telemetry interval sample с нужным
 `harnessKey`, затем проверяют, что layer смонтирован и его unit tests знают текущую форму raw

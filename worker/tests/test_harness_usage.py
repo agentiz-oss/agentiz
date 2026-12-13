@@ -215,6 +215,152 @@ class CodexUsageTest(unittest.TestCase):
         request.assert_not_called()
 
 
+#: What `agy usage --json` really answered on a signed-in machine (trimmed to the fields that
+#: matter), and what it answers when nobody is signed in — a sentence, not JSON, and exit 0.
+AGY_USAGE_ENVELOPE = {
+    "conversation_id": "", "status": "SUCCESS", "response": "Gemini Models\tWeekly Limit Remaining\t98%\t2026-12-20T05:42:15Z\n",
+    "num_turns": 0, "usage": {"total_tokens": 0},
+    "command": {"name": "usage", "data": {
+        "description": "Within each group, models share a weekly limit.",
+        "groups": [{"name": "Gemini Models", "buckets": [{
+            "id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly",
+            "remaining_fraction": 0.979200005531311, "reset_time": "2026-12-20T05:42:15Z",
+        }]}],
+    }},
+}
+AGY_SIGNED_OUT_USAGE = "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n"
+
+
+def _completed(stdout: str = "", returncode: int = 0, stderr: str = "") -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess(["agy"], returncode, stdout, stderr)
+
+
+class AgyUsageTest(unittest.TestCase):
+    def test_sends_the_command_data_block_and_nothing_around_it(self) -> None:
+        calls: list[list[str]] = []
+
+        def run(command, **kwargs):
+            calls.append(list(command))
+            return _completed(json.dumps(AGY_USAGE_ENVELOPE))
+
+        with mock.patch.object(harness_usage, "agy_cli_path", return_value="/opt/agy"), \
+                mock.patch.object(harness_usage.subprocess, "run", run):
+            raw = harness_usage.collect_agy()
+        self.assertEqual(calls, [["/opt/agy", "usage", "--json"]])
+        # The worker does not interpret: the groups reach the server as the CLI wrote them.
+        self.assertEqual(raw, AGY_USAGE_ENVELOPE["command"]["data"])
+        self.assertEqual(raw["groups"][0]["buckets"][0]["remaining_fraction"], 0.979200005531311)
+
+    def test_a_signed_out_cli_is_an_absence_not_a_report(self) -> None:
+        # Exit 0 with a sentence: the shape is what has to be checked, not the exit status.
+        with mock.patch.object(harness_usage, "agy_cli_path", return_value="/opt/agy"), \
+                mock.patch.object(harness_usage.subprocess, "run", return_value=_completed(AGY_SIGNED_OUT_USAGE)):
+            self.assertIsNone(harness_usage.collect_agy())
+
+    def test_every_other_bad_answer_is_an_absence_too(self) -> None:
+        cases = {
+            "failed status": json.dumps({**AGY_USAGE_ENVELOPE, "status": "ERROR"}),
+            "no data": json.dumps({"status": "SUCCESS", "command": {"name": "usage"}}),
+            "no groups": json.dumps({"status": "SUCCESS", "command": {"data": {"groups": []}}}),
+            "not an object": json.dumps(["x"]),
+            "empty": "",
+        }
+        for name, stdout in cases.items():
+            with self.subTest(name), mock.patch.object(harness_usage, "agy_cli_path", return_value="/opt/agy"), \
+                    mock.patch.object(harness_usage.subprocess, "run", return_value=_completed(stdout)):
+                self.assertIsNone(harness_usage.collect_agy())
+
+    def test_a_timeout_or_a_cli_that_cannot_start_never_escapes(self) -> None:
+        for error in (subprocess.TimeoutExpired(["agy"], 20), OSError("exec format error")):
+            with self.subTest(error=type(error).__name__), \
+                    mock.patch.object(harness_usage, "agy_cli_path", return_value="/opt/agy"), \
+                    mock.patch.object(harness_usage.subprocess, "run", side_effect=error):
+                self.assertIsNone(harness_usage.collect_agy())
+
+    def test_a_machine_without_agy_is_silent(self) -> None:
+        # Every worker runs every collector; most have no agy and must not log a line per tick.
+        out = io.StringIO()
+        with mock.patch.object(harness_usage, "agy_cli_path", return_value=None), \
+                mock.patch.object(harness_usage.subprocess, "run") as run, \
+                mock.patch("sys.stdout", out):
+            self.assertIsNone(harness_usage.collect_agy())
+        run.assert_not_called()
+        self.assertEqual(out.getvalue(), "")
+
+    def test_explicit_binary_wins_over_path_and_home(self) -> None:
+        with mock.patch.dict("os.environ", {harness_usage.AGY_BIN_ENV: "/srv/agy"}), \
+                mock.patch.object(harness_usage.shutil, "which", return_value="/usr/bin/agy"):
+            self.assertEqual(harness_usage.agy_cli_path(), "/srv/agy")
+
+    def test_falls_back_to_the_home_install_a_service_cannot_see(self) -> None:
+        with TemporaryDirectory() as tmp:
+            cli = Path(tmp) / ".local/bin/agy"
+            cli.parent.mkdir(parents=True)
+            cli.write_text("#!/bin/sh\n")
+            cli.chmod(0o755)
+            with mock.patch.dict("os.environ", {"HOME": tmp}, clear=False), \
+                    mock.patch.object(harness_usage.shutil, "which", return_value=None), \
+                    mock.patch.object(harness_usage, "AGY_BIN_FALLBACKS", ("~/.local/bin/agy",)):
+                self.assertEqual(harness_usage.agy_cli_path(), str(cli))
+            with mock.patch.dict("os.environ", {"HOME": tmp + "/nobody"}, clear=False), \
+                    mock.patch.object(harness_usage.shutil, "which", return_value=None), \
+                    mock.patch.object(harness_usage, "AGY_BIN_FALLBACKS", ("~/.local/bin/agy",)):
+                self.assertIsNone(harness_usage.agy_cli_path())
+
+
+class AgyCredentialTest(unittest.TestCase):
+    """`agy login --status` is the one thing that may close a machine's gate — so only its two
+    proven answers count, and everything else stays silent (see `agy_credential_state`)."""
+
+    def _state(self, **run_kwargs) -> harness_usage.CredentialState:
+        with mock.patch.object(harness_usage, "agy_cli_path", return_value="/opt/agy"), \
+                mock.patch.object(harness_usage.subprocess, "run", **run_kwargs):
+            return harness_usage.agy_credential_state()
+
+    def test_signed_in_is_ok(self) -> None:
+        self.assertEqual(self._state(return_value=_completed("Signed in as someone (Google OAuth).\n")).state, "ok")
+
+    def test_the_documented_signed_out_answer_is_expired(self) -> None:
+        state = self._state(return_value=_completed("", 1, "Error: not signed in; run 'agy login' to sign in\n"))
+        self.assertEqual(state.state, "expired")
+
+    def test_an_exit_one_with_other_words_is_not_a_logout(self) -> None:
+        self.assertEqual(self._state(return_value=_completed("", 1, "Error: could not reach the sign-in server")).state, "unknown")
+
+    def test_an_unexpected_exit_code_is_not_a_logout(self) -> None:
+        self.assertEqual(self._state(return_value=_completed("", 2, "not signed in")).state, "unknown")
+
+    def test_a_timeout_is_not_a_logout(self) -> None:
+        self.assertEqual(self._state(side_effect=subprocess.TimeoutExpired(["agy"], 20)).state, "unknown")
+
+    def test_no_cli_is_missing_not_expired(self) -> None:
+        with mock.patch.object(harness_usage, "agy_cli_path", return_value=None):
+            self.assertEqual(harness_usage.agy_credential_state().state, "missing")
+
+    def test_it_is_registered_beside_the_collector(self) -> None:
+        self.assertIs(harness_usage.COLLECTORS["agy"], harness_usage.collect_agy)
+        self.assertIs(harness_usage.AUTH_PROBES["agy"], harness_usage.agy_credential_state)
+
+    def test_a_signed_out_machine_reports_the_credential_and_no_numbers(self) -> None:
+        sent: list[tuple] = []
+        with mock.patch.dict(harness_usage.COLLECTORS, {"agy": lambda: None}, clear=True), \
+                mock.patch.dict(harness_usage.AUTH_PROBES, {"agy": lambda: harness_usage.CredentialState("expired", "agy is not signed in")}, clear=True):
+            reporter = UsageReporter(lambda key, raw, poke=None, auth=None: sent.append((key, raw, auth)))
+            self.assertEqual(reporter.report_once(), 1)
+        self.assertEqual(sent, [("agy", None, {"state": "expired", "detail": "agy is not signed in"})])
+
+    def test_agy_numbers_travel_verbatim_and_never_trigger_a_poke(self) -> None:
+        # The server's `openWindow` is a session-window mechanism; agy's quota is a weekly one, so
+        # there is nothing to open and no poker is registered for it.
+        data = AGY_USAGE_ENVELOPE["command"]["data"]
+        sent: list[tuple] = []
+        with mock.patch.dict(harness_usage.COLLECTORS, {"agy": lambda: data}, clear=True):
+            reporter = UsageReporter(lambda key, raw, poke=None, auth=None: sent.append((key, raw, poke, auth)) or {"openWindow": True})
+            self.assertEqual(reporter.report_once(), 1)
+        self.assertEqual(sent, [("agy", data, None, {"state": "ok"})])
+        self.assertNotIn("agy", harness_usage.POKERS)
+
+
 class UsageReporterTest(unittest.TestCase):
     def test_sends_what_the_collector_returned_verbatim(self) -> None:
         raw = {"five_hour": {"utilization": 42, "resets_at": "2026-08-18T12:00:00Z"}}
@@ -508,6 +654,12 @@ class ServiceUnitTest(unittest.TestCase):
             return "/opt/codex/bin/codex" if command == "codex" else None
         with mock.patch.object(main.shutil, "which", side_effect=which):
             self.assertEqual(main.service_path_value().split(":")[0], "/opt/codex/bin")
+
+    def test_agy_install_directory_is_also_preserved(self) -> None:
+        def which(command: str):
+            return "/opt/agy/bin/agy" if command == "agy" else None
+        with mock.patch.object(main.shutil, "which", side_effect=which):
+            self.assertEqual(main.service_path_value().split(":")[0], "/opt/agy/bin")
 
 
 if __name__ == "__main__":

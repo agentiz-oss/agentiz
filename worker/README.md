@@ -171,14 +171,16 @@ Agentiz для локального Git не используется; non-inter
   `codex app-server --stdio`, делает JSON-RPC `initialize` и `account/rateLimits/read`, после чего
   передаёт исходный результат как есть. Проверенный минимум Codex CLI — **0.153.4**; более старый
   app-server просто не создаст sample и напишет короткое предупреждение, не останавливая worker.
+  `agy` (Antigravity, Gemini) запускает `agy usage --json` и передаёт блок `command.data`
+  (`groups[].buckets[]`: `remaining_fraction`, `reset_time`, `window`) как есть.
 - Для Codex нужен `codex login` в ChatGPT-аккаунт под **тем же Unix-пользователем**, что запускает
   `agentiz-worker`; CLI сам читает `~/.codex` и worker никогда не читает/не передаёт OAuth-token.
   `AGENTIZ_CODEX_BIN` задаёт точный путь к CLI, а `AGENTIZ_CODEX_USAGE_TIMEOUT_SEC` ограничивает
   весь app-server запрос (1–60 секунд, по умолчанию 20). Путь из `PATH` и обычные user-install
   каталоги также попадают в systemd unit при `install-service`.
 - Воркер ничего не интерпретирует. Названия окон и полей — словарь провайдера, разбирают слои
-  `app-agentiz-claude-limits` и `app-agentiz-codex-limits` на сервере; так изменившийся формат
-  чинится в одном месте.
+  `app-agentiz-claude-limits`, `app-agentiz-codex-limits` и `app-agentiz-agy-limits` на сервере;
+  так изменившийся формат чинится в одном месте.
 - Просроченный токен воркер **обновляет сам** и кладёт результат в то же хранилище, что читает
   CLI (`grant_type=refresh_token` на `platform.claude.com/v1/oauth/token`, публичный `client_id`
   Claude Code). Иначе телеметрия жила бы только вокруг запусков: CLI обновляет токен лишь когда
@@ -195,6 +197,16 @@ Agentiz для локального Git не используется; non-inter
 - API-key режим Codex (`OPENAI_API_KEY`/`CODEX_API_KEY`) не имеет ChatGPT subscription windows:
   он не должен использоваться для этой телеметрии. Codex также не входит в `POKERS`: серверный
   `openWindow` не вызывает искусственный запрос и не расходует quota ради побудки.
+- Для `agy` нужен `agy login` в Google-аккаунт под **тем же Unix-пользователем**, что запускает
+  `agentiz-worker` (на headless-хосте — `agy login --no-browser`). Воркер не читает его хранилище:
+  всё идёт через CLI. `AGENTIZ_AGY_BIN` задаёт точный путь, `AGENTIZ_AGY_USAGE_TIMEOUT_SEC` —
+  таймаут одного вызова (1–60 секунд, по умолчанию 20); без них CLI ищется в `PATH` и в
+  `~/.local/bin`, `~/bin`, `/usr/local/bin`, `/opt/homebrew/bin`. Машина без `agy` молчит: каждый
+  воркер гоняет каждый сборщик, и строка в журнале на каждом тике была бы шумом. Без входа
+  `agy usage --json` отвечает **предложением с кодом 0**, а не JSON, поэтому проверяется форма
+  ответа, а не код возврата; причину называет проба `agy login --status` (код 1 **и** слова
+  «not signed in» — только тогда воркер говорит серверу `expired`, любой другой исход молчит).
+  `agy` не входит в `POKERS`: у него недельное окно, будить нечего.
 - Любая ошибка (нет сети, 401, неизвестный формат) — одна строка в лог и повтор на следующем тике;
   на claim-цикл это не влияет никогда.
 - Интервал: `usageReportIntervalSec` в профиле или `AGENTIZ_USAGE_REPORT_INTERVAL_SEC`; `0`
@@ -253,9 +265,10 @@ git pull
 systemctl --user restart agentiz-worker
 ```
 
-### ACP: Codex или Claude
+### ACP: Codex, Claude или Antigravity
 
-В панели Agentiz в разделе «ACP-агенты и пайплайн» выберите для роли **Codex** или **Claude**.
+В панели Agentiz в разделе «ACP-агенты и пайплайн» выберите для роли **Codex**, **Claude** или
+**Antigravity** (`agy`).
 Панель сохранит только публичную команду ACP-адаптера в `AgentRole.config`; ключи моделей остаются
 исключительно на машине воркера.
 
@@ -266,6 +279,13 @@ systemctl --user restart agentiz-worker
   завершите вход в ChatGPT. Сессия сохраняется в `~/.codex/`.
 - **Claude**: установите Claude Code, выполните `claude` и завершите browser login в аккаунт с
   Pro/Max/Team/Enterprise-подпиской. Сессия хранится локально для этого пользователя.
+- **Antigravity (`agy`)**: установите CLI, выполните `agy login` (на headless-хосте — `agy login
+  --no-browser`; проверка — `agy login --status`). Роль запускает `["agy", "acp"]`; голое `agy`,
+  которого нет в `PATH` службы, воркер заменяет на путь, найденный как для телеметрии
+  (`resolve_agy_executable`). Модель — один из id, которые печатает `agy models`
+  (`gemini-4-hydrogen-low|medium|high|xhigh`): уровень рассуждений **входит в id**, поэтому
+  уровень запуска подменяет суффикс (`gemini-4-hydrogen-high` + «быстро» = `…-low`) и требует
+  модели — без неё уровень пропускается с пометкой в логе запуска.
 
 API-ключи остаются только запасным вариантом для сервисных аккаунтов. Если они нужны, сохраните
 ключ в `~/.config/agentiz/worker.env` с правами `0600`; служба автоматически читает этот файл:
@@ -285,7 +305,9 @@ Node.js/npm и доступ в сеть: ACP-адаптеры запускают
 ### Уточняющие вопросы (human-in-the-loop)
 
 Воркер объявляет capability `humanInput.form` и передаёт ACP `elicitation/create` в Agentiz.
-Codex `request_user_input` и Claude `AskUserQuestion` создают durable-запись вопроса внутри run:
+Codex `request_user_input`, Claude `AskUserQuestion` и вопрос `agy` создают durable-запись вопроса
+внутри run (форму `agy` составляют `oneOf`-варианты и необязательное соседнее поле `<вопрос>_other`
+без `_meta.codex` — обычная форма, а не «Other»-свёртка Codex):
 
 1. `POST /jobs/:jobId/interactions` идемпотентно сохраняет вопрос для текущих `attempt` и lease;
 2. воркер оставляет ACP-сессию и workspace открытыми, продолжает heartbeat и делает ограниченный

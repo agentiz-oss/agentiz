@@ -38,7 +38,7 @@ from urllib.request import Request, urlopen
 from .agent_api import agent_api_env, agent_api_environment
 from .attachments import download_attachments
 from .changes import collect_changes
-from .harness_usage import USAGE_REPORT_INTERVAL_SEC, UsageReporter
+from .harness_usage import USAGE_REPORT_INTERVAL_SEC, UsageReporter, agy_cli_path
 from .file_fetch import FileFetcher
 from .hooks import run_hook
 from .live_comments import MAX_AMENDMENT_ROUNDS, LiveComments
@@ -260,14 +260,14 @@ def service_path_value() -> str:
     A systemd service inherits nothing from the shell it was installed from and starts with a
     minimal PATH, which does not contain `~/.local/bin` — where harness CLIs install themselves.
     Everything the worker runs during a job goes through an absolute path or `npx`; usage
-    telemetry also invokes the installed Codex app-server, so its location must survive into the
-    unit. Whatever `claude` or `codex` resolves to for the installing user is added as well, so
-    an exotic install (nvm, mise, homebrew) is picked up too.
+    telemetry also invokes the installed Codex app-server and the Antigravity CLI, so their
+    locations must survive into the unit. Whatever `claude`, `codex` or `agy` resolves to for the
+    installing user is added as well, so an exotic install (nvm, mise, homebrew) is picked up too.
     """
     home = Path.home()
     directories = [home / ".local/bin", home / "bin", Path("/usr/local/bin"), Path("/usr/bin"),
                    Path("/bin"), Path("/usr/local/sbin"), Path("/usr/sbin"), Path("/sbin")]
-    for command in ("claude", "codex"):
+    for command in ("claude", "codex", "agy"):
         found = shutil.which(command)
         if found:
             parent = Path(found).parent
@@ -453,6 +453,11 @@ CLAUDE_THINKING_TOKENS: Final[dict[str, int]] = {
 }
 
 
+#: How agy spells a level inside a model id (`gemini-4-hydrogen-high`). Matches the four levels
+#: of `REASONING_LEVELS` one to one, which is also the whole set `agy acp` offers as `thought_level`.
+AGY_LEVEL_SUFFIX: Final[re.Pattern[str]] = re.compile(r"-(?:low|medium|high|xhigh)$")
+
+
 @contextlib.contextmanager
 def reasoning_settings(harness: str, model: str | None, level: str | None, note: Any):
     """Apply one stage's thinking level, yielding the ``acp_model`` to start the session with.
@@ -465,6 +470,10 @@ def reasoning_settings(harness: str, model: str | None, level: str | None, note:
     * **claude** reads a thinking budget from the environment of the CLI subprocess, which the SDK
       inherits from this process. Set for the stage and restored after it, because stages of one
       job run in this same process one after another.
+    * **agy** (Antigravity, Gemini) names the level in the model id itself —
+      ``gemini-4-hydrogen-low|medium|high|xhigh`` — and its ACP server splits a full id into the
+      family and its ``thought_level`` option when the SDK applies it. So the level replaces the
+      id's own suffix (or is appended to a bare family), and needs a model to start from.
 
     Anything else gets a warning rather than a silent no-op: a person asked for something and has
     to learn it did not happen.
@@ -492,6 +501,15 @@ def reasoning_settings(harness: str, model: str | None, level: str | None, note:
                 os.environ.pop("MAX_THINKING_TOKENS", None)
             else:
                 os.environ["MAX_THINKING_TOKENS"] = previous
+        return
+    if harness == "agy":
+        if not model:
+            note(f"Уровень рассуждений «{level}» пропущен: для agy он задаётся суффиксом модели, а модель не выбрана")
+            yield model
+        else:
+            effective = f"{AGY_LEVEL_SUFFIX.sub('', model)}-{level}"
+            note(f"Уровень рассуждений: {level} (модель {effective})")
+            yield effective
         return
     note(f"Уровень рассуждений «{level}» пропущен: обвязка {harness} его не поддерживает")
     yield model
@@ -526,7 +544,38 @@ def pin_acp_command(command: list[str]) -> list[str]:
             None,
         )
         pinned.append(replacement or part)
-    return pinned
+    return resolve_agy_executable(pinned)
+
+
+def resolve_agy_executable(command: list[str]) -> list[str]:
+    """A bare `agy` that this process's PATH cannot find, replaced by where the CLI actually is.
+
+    The same trap `claude_cli_path` documents: a systemd unit written before the PATH fix has no
+    `~/.local/bin`, which is exactly where `agy` installs itself, and a role saying
+    `["agy", "acp"]` then dies with `[Errno 2]` on a machine where `agy` works for its owner.
+    Anything that is not a bare `agy` — an absolute path, `npx …` — is left exactly as written.
+    """
+    if command and command[0] == "agy" and shutil.which("agy") is None:
+        found = agy_cli_path()
+        if found:
+            return [found, *command[1:]]
+    return command
+
+
+def harness_for_command(command: list[str]) -> str:
+    """Which harness a stage's ACP command launches: `codex`, `claude`, `agy`, or `acp` for the rest.
+
+    The label travels with a question the agent asks (`AgentRunInteraction.source`) and picks how
+    the level of thinking is applied. It mirrors the server's `harnessKeyForStage`
+    (`lib/harness.ts`), which names the same harness for gating — the two read one command.
+    """
+    if any("codex-acp" in part or "codex_acp" in part for part in command):
+        return "codex"
+    if any("claude-agent-acp" in part for part in command):
+        return "claude"
+    if any(Path(part).name == "agy" for part in command):
+        return "agy"
+    return "acp"
 
 
 def agent_message_text(event: Any) -> str | None:
@@ -1001,7 +1050,7 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
                     if kind == "bash-fixture":
                         status, agent_response = run_bash_fixture(mode, command, settings, workdir), None
                     else:
-                        source = "codex" if any("codex-acp" in part or "codex_acp" in part for part in command) else "claude" if any("claude-agent-acp" in part for part in command) else "acp"
+                        source = harness_for_command(command)
                         interaction_broker = HumanInteractionBroker(client, job, str(stage_id), source, redact)
                         stage_role = stage.get("role") or kind
                         stage_message = build_prompt(stage, job, stage_files, earlier_stages)

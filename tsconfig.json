@@ -54,6 +54,7 @@
     "layers/app-agentiz-telegram/**/*.tsx",
     "layers/app-agentiz-claude-limits/**/*.ts",
     "layers/app-agentiz-codex-limits/**/*.ts",
+    "layers/app-agentiz-agy-limits/**/*.ts",
     "layers/app-agentiz-site/**/*.ts",
     "layers/app-agentiz-site/**/*.tsx",
     "vite.config.ts"

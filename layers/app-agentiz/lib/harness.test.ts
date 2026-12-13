@@ -16,6 +16,15 @@ describe('harnessKeyForStage', () => {
     expect(harnessKeyForStage({ config: { acpCommand: ['python', '-m', 'agentiz_worker.codex_acp'] } })).toBe('codex');
   });
 
+  it('maps every spelling of the Antigravity CLI to "agy"', () => {
+    // The worker may replace a bare `agy` with an absolute path (`resolve_agy_executable`), so the
+    // gate must open for the path too — and must not for a lookalike.
+    for (const acpCommand of [['agy', 'acp'], ['/home/dev1/.local/bin/agy', 'acp'], ['npx', '-y', 'agy'], ['agy', 'acp', '--sandbox']]) {
+      expect(harnessKeyForStage({ kind: 'openhands-acp', config: { acpCommand } })).toBe('agy');
+    }
+    expect(harnessKeyForStage({ config: { acpCommand: ['/opt/agyptian/server', 'acp'] } })).toBe('server');
+  });
+
   it('never gates a bash fixture: it spends no tokens', () => {
     expect(harnessKeyForStage({ kind: 'bash-fixture', config: { acpCommand: ['bash'] } })).toBeNull();
   });

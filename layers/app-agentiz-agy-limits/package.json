@@ -1,0 +1,11 @@
+{
+  "name": "@agentiz/app-agentiz-agy-limits",
+  "appId": "app-agentiz-agy-limits",
+  "appName": "App Agentiz Agy Limits",
+  "version": "1.0.0",
+  "description": "Antigravity (agy, Gemini) subscription-limit provider for Agentiz. It maps `agy usage` telemetry and agy ACP refusals onto the generic harness capacity contract.",
+  "main": "index.ts",
+  "appDependencies": {
+    "app-agentiz": "*"
+  }
+}

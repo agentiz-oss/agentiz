@@ -532,14 +532,14 @@ const syncTool: IMcpTool = {
 const runTaskTool: IMcpTool = {
   name: 'agentiz.runTask', group: 'agentiz-actions',
   shortDescription: 'Queues the pipeline for one task.',
-  description: 'Creates a pipeline run for taskId and queues a worker job. harness (e.g. claude, codex) runs every stage under that harness, chosen among the variants each role declares in config.harnesses — it pins no worker and beats the task\'s engine: tag, the stage\'s harness and the project\'s harnessPolicy (see agentiz.harnessPlan to preview a choice). Alternatively provide workerId and executorKey together to select an administrator-configured worker executor; that pins the job to that worker and cannot be combined with harness. model overrides the model of every stage for this run only, and reasoningLevel (low|medium|high|xhigh) sets how hard the agent thinks; both leave the pipeline untouched when omitted. Completion may create commits, pull requests or tracker comments according to the selected pipeline specification.',
+  description: 'Creates a pipeline run for taskId and queues a worker job. harness (e.g. claude, codex, agy) runs every stage under that harness, chosen among the variants each role declares in config.harnesses — it pins no worker and beats the task\'s engine: tag, the stage\'s harness and the project\'s harnessPolicy (see agentiz.harnessPlan to preview a choice). Alternatively provide workerId and executorKey together to select an administrator-configured worker executor; that pins the job to that worker and cannot be combined with harness. model overrides the model of every stage for this run only, and reasoningLevel (low|medium|high|xhigh) sets how hard the agent thinks; both leave the pipeline untouched when omitted. Completion may create commits, pull requests or tracker comments according to the selected pipeline specification.',
   mode: 'protected',
   inputSchema: {
     type: 'object',
     required: ['taskId'],
     properties: {
       taskId: { type: 'string' },
-      harness: { type: 'string', description: 'Harness key for every stage of this run, e.g. "claude" or "codex".' },
+      harness: { type: 'string', description: 'Harness key for every stage of this run, e.g. "claude", "codex" or "agy".' },
       workerId: { type: 'string' },
       executorKey: { type: 'string' },
       model: { type: 'string' },

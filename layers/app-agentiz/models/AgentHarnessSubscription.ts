@@ -50,7 +50,7 @@ export class AgentHarnessSubscription extends Model<
   @AdminizerField({
     title: 'Provider',
     type: 'select',
-    isIn: { anthropic: 'Anthropic', openai: 'OpenAI', other: 'Other' },
+    isIn: { anthropic: 'Anthropic', openai: 'OpenAI', google: 'Google', other: 'Other' },
     views: { list: true, add: true, edit: true },
   })
   @Default('other')

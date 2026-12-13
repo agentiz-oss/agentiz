@@ -714,6 +714,7 @@ export function WorkersScreen({ initial }: { initial: WorkerFleet }) {
 const EXECUTOR_PRESETS: Record<string, WorkerExecutor> = {
   claude: { key: 'claude', title: 'Claude', acpCommand: ['npx', '-y', '@agentclientprotocol/claude-agent-acp@0.66.0'] },
   codex: { key: 'codex', title: 'Codex', acpCommand: ['npx', '-y', '@agentclientprotocol/codex-acp@1.1.14'] },
+  agy: { key: 'agy', title: 'Antigravity', acpCommand: ['agy', 'acp'] },
 };
 
 const WORKER_TABS = [
@@ -1675,6 +1676,7 @@ function HarnessesTab({ workerId, bindings, subscriptions, busy, readOnly, post 
 const PROVIDERS = [
   { value: 'anthropic', label: 'anthropic' },
   { value: 'openai', label: 'openai' },
+  { value: 'google', label: 'google' },
   { value: 'other', label: 'other' },
 ];
 

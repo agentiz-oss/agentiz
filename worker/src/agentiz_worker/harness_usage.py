@@ -426,21 +426,132 @@ def collect_codex() -> dict[str, Any] | None:
         return None
 
 
+#: Explicit location of the Antigravity CLI (`agy`, the Gemini harness), for an install none of the
+#: guesses below finds. Same reasoning as the Codex and Claude ones: a service's PATH is not the
+#: installing shell's, and `~/.local/bin` — where `agy` installs itself — is not in it by default.
+AGY_BIN_ENV = "AGENTIZ_AGY_BIN"
+AGY_BIN_FALLBACKS = (
+    "~/.local/bin/agy",
+    "~/bin/agy",
+    "/usr/local/bin/agy",
+    "/opt/homebrew/bin/agy",
+)
+#: One `agy usage` / `agy login --status` call. Both are a quick account lookup, not an agent turn.
+AGY_USAGE_TIMEOUT_SEC = 20
+
+
+def agy_cli_path() -> str | None:
+    """Absolute path of the Antigravity CLI, or None when this worker user has none."""
+    override = os.environ.get(AGY_BIN_ENV, "").strip()
+    # An explicit setting is used as given: a wrong one has to fail loudly, not be guessed around.
+    if override:
+        return override
+    found = shutil.which("agy")
+    if found:
+        return found
+    for candidate in AGY_BIN_FALLBACKS:
+        path = Path(candidate).expanduser()
+        if os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def _agy_timeout() -> float:
+    """Configured per-call timeout, constrained so a bad environment cannot hang the reporter."""
+    try:
+        configured = float(os.environ.get("AGENTIZ_AGY_USAGE_TIMEOUT_SEC", AGY_USAGE_TIMEOUT_SEC))
+    except ValueError:
+        configured = AGY_USAGE_TIMEOUT_SEC
+    return min(max(configured, 1), 60)
+
+
+def collect_agy() -> dict[str, Any] | None:
+    """The account's quota groups as `agy usage --json` reports them, or None on every local failure.
+
+    The CLI owns its Google login and is the only process that sees the credential, so this asks
+    it instead of reading its store — the same boundary Codex's `app-server` gives. What goes out
+    is the command's own `data` block (`groups[].buckets[]`: `remaining_fraction`, `reset_time`,
+    `window`), not interpreted here; `app-agentiz-agy-limits` decodes it.
+
+    Quiet when the CLI is absent: every worker runs every collector, and a machine that simply
+    does not use Antigravity is the normal case, not a fault to repeat into its journal every
+    interval. A signed-out CLI answers a *sentence* with exit 0 instead of JSON, which is why the
+    shape is checked rather than the exit status — and why a None here is then explained (or not)
+    by `agy_credential_state`.
+    """
+    cli = agy_cli_path()
+    if cli is None:
+        return None
+    try:
+        result = subprocess.run(
+            [cli, "usage", "--json"], cwd=str(Path.home()), stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=_agy_timeout(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"usage: could not read agy usage: {error.__class__.__name__}", flush=True)
+        return None
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        print("usage: could not read agy usage: the CLI did not answer with JSON", flush=True)
+        return None
+    command = payload.get("command") if isinstance(payload, dict) else None
+    data = command.get("data") if isinstance(command, dict) else None
+    if not isinstance(payload, dict) or payload.get("status") != "SUCCESS" or not isinstance(data, dict):
+        print("usage: could not read agy usage: unexpected answer", flush=True)
+        return None
+    groups = data.get("groups")
+    if not isinstance(groups, list) or not groups:
+        return None
+    return data
+
+
+def agy_credential_state() -> CredentialState:
+    """Whether the Antigravity CLI on this machine is signed in.
+
+    `agy login --status` is documented to exit 0 when signed in and 1 otherwise, and on a machine
+    that never signed in it also says so (`Error: not signed in; run 'agy login' to sign in`).
+    Both are required before this claims `expired`: an exit 1 with any other text, a timeout or a
+    CLI that cannot start are ambiguities and stay `unknown` — a wrong "logged out" closes the
+    claim gate for the whole machine. Only the **local** state is checked: a token the server
+    revoked later is caught by the stage failure classifier instead.
+    """
+    cli = agy_cli_path()
+    if cli is None:
+        return CredentialState("missing", "no agy CLI on this machine")
+    try:
+        result = subprocess.run(
+            [cli, "login", "--status"], cwd=str(Path.home()), stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=_agy_timeout(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return CredentialState("unknown", f"could not check: {error.__class__.__name__}")
+    if result.returncode == 0:
+        return CredentialState("ok")
+    text = f"{result.stdout}\n{result.stderr}".lower()
+    if result.returncode == 1 and "not signed in" in text:
+        return CredentialState("expired", "agy is not signed in on this machine")
+    return CredentialState("unknown", f"agy login --status exited {result.returncode}")
+
+
 #: Harness key (as the server derives it in `lib/harness.ts`) → collector. A collector returning
 #: None means "this harness is not usable on this machine", and nothing is sent: reporting an
 #: empty result would auto-create a binding and a subscription for a harness nobody runs here.
 COLLECTORS: dict[str, Callable[[], dict[str, Any] | None]] = {
     "claude": collect_claude,
     "codex": collect_codex,
+    "agy": collect_agy,
 }
 
 #: Harness key → "can this machine authenticate at all", consulted **only** when that harness's
 #: collector produced nothing. A harness with no probe keeps the pre-existing behaviour exactly:
 #: no numbers means no report. Codex deliberately has none — its CLI owns its login and its
 #: failure modes have not been proven the way Claude's have, and a wrong "logged out" here would
-#: stop a working machine.
+#: stop a working machine. `agy` has one because its CLI gives a documented, testable answer
+#: (exit code plus wording) for exactly this question.
 AUTH_PROBES: dict[str, Callable[[], CredentialState]] = {
     "claude": claude_credential_state,
+    "agy": agy_credential_state,
 }
 
 #: How long one poke may take, and how often one may run. The server keeps asking while its

@@ -273,7 +273,7 @@ export const manageWorkerTool: IMcpTool = {
         items: {
           type: 'object', required: ['key', 'acpCommand'],
           properties: {
-            key: { type: 'string', description: 'Unique stable key, for example "claude" or "codex".' },
+            key: { type: 'string', description: 'Unique stable key, for example "claude", "codex" or "agy".' },
             title: { type: 'string' },
             acpCommand: { type: 'array', minItems: 1, items: { type: 'string' } },
           },

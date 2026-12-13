@@ -711,6 +711,25 @@
   (prod, 2026-09-07 → 2026-09-09). A test that feeds the same `Date` object twice cannot see this
   — the regression test in `harnessCapacity.test.ts` replays the jittering shape prod actually
   sends.
+- **Antigravity (`agy`, Gemini) is the third harness and follows the same seams** — worker
+  collector + `AUTH_PROBES` in `harness_usage.py`, provider layer `layers/app-agentiz-agy-limits`,
+  profile in `lib/harnessCatalog.ts`, key spelled in `lib/harness.ts`; long form is the Antigravity
+  paragraph of [`docs/guides/harness-provider-telemetry.md`](docs/guides/harness-provider-telemetry.md).
+  Facts that break silently: `agy usage --json` signed **out** answers a sentence with exit 0, so the
+  collector checks the *shape*, never the exit code, and stays silent on a machine without the CLI
+  (every worker runs every collector); its quota is `remaining_fraction`, stored as *used* with
+  `meter: 'remaining'` like Codex's, and the window key is `bucket.id` (`gemini-weekly`) — the name a
+  `stopPolicy`/`limits` entry is written against; there is no poker (weekly window, nothing to open).
+  A **level is part of the model id** (`gemini-4-hydrogen-low|medium|high|xhigh`): `agy acp` splits a
+  full id given to `set_config_option(model)` into family + `thought_level`, so the worker's
+  `reasoning_settings` swaps the suffix instead of setting an option the SDK cannot reach, and a
+  level with no model only warns. The failure classifier is deliberately narrow (the CLI's own
+  wordings): bare «authentication required» is also git's and «Disk quota exceeded» the OS's, and
+  neither may close this machine's Gemini gate. A new provider layer is listed in **four** places —
+  `INIT_APPS_TO_ENABLE` (root `index.ts`), `tsconfig.json`, `tsconfig.runtime.json`,
+  `vitest.config.ts` — and missing the first starts nothing, with no error. A subscription born from
+  an `agy` report has `provider: 'google'`. The worker half is a separate deploy: server code on
+  `main` does not reach it, and until it is rolled out no `agy` telemetry or level mapping exists.
 - The admin assistant's dialogs live in a table, `AgentAssistantConversation`
   (`agentiz_assistant_conversations`, keyed by `agentId` + `userId`), not in the service: a deploy
   used to end every conversation and drop the model's context mid-dialog. Adminizer reads the

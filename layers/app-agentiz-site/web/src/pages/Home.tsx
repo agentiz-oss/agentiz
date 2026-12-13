@@ -98,7 +98,7 @@ cd agentiz && npm install && npm run dev
               A task arrives from GitHub, GitLab, the panel or the phone. Agentiz picks the pipeline
               that matches it, freezes everything the run needs into a job and queues it. A worker —
               a small Python process on a machine you control — claims the job, prepares the code
-              and runs each stage with the agent its role names (Claude Code, Codex or anything else
+              and runs each stage with the agent its role names (Claude Code, Codex, Antigravity or anything else
               that speaks the Agent Client Protocol). The result comes back as a diff, a branch or a
               pull request, and a human decides what happens to it.
             </p>

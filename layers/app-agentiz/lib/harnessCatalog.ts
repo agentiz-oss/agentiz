@@ -51,6 +51,22 @@ const PROFILES: Record<string, HarnessProfile> = {
     ],
     reasoningLevels: REASONING_LEVELS,
   },
+  // Antigravity (`agy acp`, Gemini). Its ids are the ones `agy models` prints, and each already
+  // carries a thinking level as its suffix — the level picker below is still offered because the
+  // worker maps a launch's level onto that suffix (`reasoning_settings`, worker main.py), so
+  // «Gemini 4 Hydrogen (High)» + «Быстро» runs as `…-low`. The four levels are exactly the four
+  // variants, nothing is left over to hide.
+  agy: {
+    key: 'agy',
+    title: 'Antigravity',
+    models: [
+      { id: 'gemini-4-hydrogen-high', title: 'Gemini 4 Hydrogen (High)' },
+      { id: 'gemini-4-hydrogen-xhigh', title: 'Gemini 4 Hydrogen (XHigh)' },
+      { id: 'gemini-4-hydrogen-medium', title: 'Gemini 4 Hydrogen (Medium)' },
+      { id: 'gemini-4-hydrogen-low', title: 'Gemini 4 Hydrogen (Low)' },
+    ],
+    reasoningLevels: REASONING_LEVELS,
+  },
 };
 
 /** Russian labels for the levels — the phone UI is the only reader that renders them. */

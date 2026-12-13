@@ -577,6 +577,7 @@ function SaveBar({
 const PROVIDERS = [
   { value: 'codex', label: 'Codex · подписка ChatGPT' },
   { value: 'claude', label: 'Claude · подписка' },
+  { value: 'agy', label: 'Antigravity · подписка Google' },
 ];
 
 /**

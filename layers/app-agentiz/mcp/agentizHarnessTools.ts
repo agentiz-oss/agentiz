@@ -24,7 +24,7 @@ function stringParam(params: Params, name: string): string | undefined {
 
 const harnessPlanTool: IMcpTool = {
   name: 'agentiz.harnessPlan', group: 'agentiz',
-  shortDescription: 'Dry run: which harness (Claude, Codex, …) each stage of a task would run under now, and why.',
+  shortDescription: 'Dry run: which harness (Claude, Codex, Antigravity, …) each stage of a task would run under now, and why.',
   description: 'For taskId, resolves the pipeline the task would run (or specId) and prints, per stage, the harness the project\'s harnessPolicy, the task\'s engine:<key> tag, the stage\'s harness and the role\'s config.harnesses would give right now — with the selector that won, the reason, the harnesses the role supports, and the capacity view (gated / used percent per window) the decision was based on. Optional harness previews a launch parameter. Read-only: nothing is queued.',
   mode: 'protected',
   inputSchema: {

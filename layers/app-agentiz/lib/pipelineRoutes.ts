@@ -111,9 +111,11 @@ export const pipelineRoutes: AdminizerRouteMiddleware[] = [
           const presets: Record<string, string[]> = {
             codex: ['npx', '-y', '@agentclientprotocol/codex-acp@1.1.14'],
             claude: ['npx', '-y', '@agentclientprotocol/claude-agent-acp@0.66.0'],
+            // Antigravity's own CLI speaks ACP; the worker finds it on its machine (`resolve_agy_executable`).
+            agy: ['agy', 'acp'],
           };
           const acpCommand = presets[provider];
-          if (!acpCommand) return res.status(400).json({ message: 'provider must be codex or claude' });
+          if (!acpCommand) return res.status(400).json({ message: 'provider must be codex, claude or agy' });
           await role.update({ config: { executor: 'openhands-acp', provider, acpCommand } });
           return res.json({ data: role.toJSON() });
         }

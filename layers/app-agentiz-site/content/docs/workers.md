@@ -9,7 +9,7 @@ description: A worker is a Python process on a machine you control. It claims jo
 The worker has no database access. It authenticates with the token the panel issued when the
 worker record was created and talks to the server over HTTPS only: claim a job, renew its lease,
 stream log events, fetch short-lived repository credentials, upload the result. The agent CLIs'
-own logins (Claude, Codex) stay on the worker machine and are never sent to the server.
+own logins (Claude, Codex, Antigravity) stay on the worker machine and are never sent to the server.
 
 Installation is covered in [Getting started](/docs/getting-started#worker). The useful commands:
 
@@ -101,7 +101,8 @@ stops before an agent is started and the log says which.
 A usage limit belongs to an **account**, not to a machine: two workers logged in to the same
 Claude subscription share one limit. Agentiz models this as a *subscription* bound to workers.
 Workers report usage every two minutes (for Claude from its OAuth usage endpoint, for Codex
-through the CLI's own `app-server`), and the panel shows each window with its reset time.
+through the CLI's own `app-server`, for Antigravity through `agy usage`), and the panel shows each
+window with its reset time.
 
 - When a stage is refused because of a limit, the run is **deferred**, not failed: the job goes
   back to the queue until the window resets (a job pinned to one worker) or retries shortly on
@@ -118,4 +119,8 @@ appears in the inbox until the next healthy report clears it by itself.
 Stages are executed through the Agent Client Protocol. The role's `acpCommand` names the adapter,
 typically started with `npx`; the model chosen for the stage is applied to the ACP session after
 it starts. Reasoning level is applied per agent: Codex receives it with the model id, Claude as a
-thinking-token budget.
+thinking-token budget, and Antigravity as the suffix of its model id (`gemini-4-hydrogen-low`,
+`-medium`, `-high`, `-xhigh`) — so for Antigravity a level needs a model to start from.
+
+For Antigravity set the role's command to `["agy", "acp"]`; the worker finds the `agy` CLI the same
+way it finds the others, even when its service does not have `~/.local/bin` on its `PATH`.

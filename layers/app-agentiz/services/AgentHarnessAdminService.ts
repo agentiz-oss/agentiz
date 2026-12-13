@@ -186,8 +186,8 @@ export class AgentHarnessAdminService {
   static async saveSubscription(values: SubscriptionInput, id?: string): Promise<AgentHarnessSubscription> {
     if (values.resetSchedule) assertResetSchedule(values.resetSchedule);
     if (values.stopPolicy) assertStopPolicy(values.stopPolicy);
-    if (values.provider && !['anthropic', 'openai', 'other'].includes(values.provider)) {
-      throw new HarnessAdminError(400, 'provider must be anthropic, openai or other');
+    if (values.provider && !['anthropic', 'openai', 'google', 'other'].includes(values.provider)) {
+      throw new HarnessAdminError(400, 'provider must be anthropic, openai, google or other');
     }
     if (values.authKind && !['subscription', 'api-key'].includes(values.authKind)) {
       throw new HarnessAdminError(400, 'authKind must be subscription or api-key');
