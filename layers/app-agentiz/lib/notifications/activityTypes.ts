@@ -45,6 +45,13 @@ export interface ActivityTypeDef {
    * panel and a future channel spell the same event the same way.
    */
   badge: string;
+  /** The marker a push opens its title with — what kind of event it is, readable before a word. */
+  emoji: string;
+  /**
+   * The row's `title` carries the news itself («owner/repo: 3 коммита в main», a workflow's own
+   * headline) rather than a fixed phrase for the type, so a push teaser must keep it.
+   */
+  titleIsContent?: boolean;
   /** Absent = `project`. */
   scope?: ActivityScope;
 }
@@ -63,6 +70,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_INTERACTIONS,
     label: 'Агент задал вопрос',
     badge: 'вопрос',
+    emoji: '❓',
   },
   {
     type: 'proposal.waiting_review',
@@ -71,6 +79,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_ACTIONS,
     label: 'Изменения ждут ревью',
     badge: 'ревью',
+    emoji: '👀',
   },
   {
     type: 'proposal.push_failed',
@@ -79,6 +88,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_ACTIONS,
     label: 'Push изменений не удался',
     badge: 'push не прошёл',
+    emoji: '⚠️',
   },
   {
     type: 'proposal.reset_failed',
@@ -87,6 +97,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_ACTIONS,
     label: 'Сброс воркспейса не удался',
     badge: 'сброс не прошёл',
+    emoji: '⚠️',
   },
   {
     /**
@@ -105,6 +116,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_ACTIONS,
     label: 'Нужен повторный вход в harness на воркере',
     badge: 'нужен вход',
+    emoji: '🔐',
   },
   {
     type: 'run.held_for_approval',
@@ -113,6 +125,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_ACTIONS,
     label: 'Изменения удержаны до одобрения',
     badge: 'ждёт одобрения',
+    emoji: '✋',
   },
   {
     /**
@@ -128,6 +141,8 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_ACTIONS,
     label: 'Требуется решение человека',
     badge: 'решение',
+    emoji: '🙋',
+    titleIsContent: true,
   },
   {
     /** The decision itself, as news for everybody who was not the one who made it. */
@@ -137,6 +152,8 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Решение по приёмке принято',
     badge: 'решено',
+    emoji: '☑️',
+    titleIsContent: true,
   },
   {
     type: 'pr.opened',
@@ -145,6 +162,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_ACTIONS,
     label: 'Открыт pull request',
     badge: 'pull request',
+    emoji: '🔀',
   },
   {
     type: 'run.failed',
@@ -153,6 +171,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_FAILURES,
     label: 'Запуск завершился с ошибкой',
     badge: 'ошибка',
+    emoji: '❌',
   },
   {
     type: 'run.succeeded',
@@ -161,6 +180,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Запуск завершился успешно',
     badge: 'готово',
+    emoji: '✅',
   },
   {
     type: 'proposal.pushed',
@@ -169,6 +189,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Изменения закоммичены и запушены',
     badge: 'запушено',
+    emoji: '📤',
   },
   {
     /**
@@ -187,6 +208,8 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'В репозиторий пришли коммиты',
     badge: 'коммиты',
+    emoji: '📦',
+    titleIsContent: true,
   },
   {
     /**
@@ -200,6 +223,8 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Завершился CI-прогон',
     badge: 'CI',
+    emoji: '🧪',
+    titleIsContent: true,
   },
   {
     /**
@@ -213,6 +238,8 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Опубликован пакет репозитория',
     badge: 'пакет',
+    emoji: '📦',
+    titleIsContent: true,
   },
   {
     /**
@@ -229,6 +256,8 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_ACTIONS,
     label: 'Уведомление из воркфлоу',
     badge: 'воркфлоу',
+    emoji: '🔔',
+    titleIsContent: true,
   },
   {
     /**
@@ -243,6 +272,8 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Сводка за час по задачам агентов',
     badge: 'сводка',
+    emoji: '🗒️',
+    titleIsContent: true,
   },
   {
     type: 'run.cancelled',
@@ -251,6 +282,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Запуск отменён',
     badge: 'отменён',
+    emoji: '⏹️',
   },
   {
     /**
@@ -268,6 +300,7 @@ const DEFS: ActivityTypeDef[] = [
     androidChannel: ANDROID_CHANNEL_ACTIONS,
     label: 'Вышла новая версия сервера (только администраторам)',
     badge: 'новая версия',
+    emoji: '🆕',
     scope: 'installation',
   },
 ];

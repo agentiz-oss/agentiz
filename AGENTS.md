@@ -152,6 +152,13 @@
   `AgentWorkerApiService.claim()` and `AgentWorkerQueueService.claimLocalJob()` — and as a column,
   not a `snapshot` field: the queue filters in SQL under `FOR UPDATE SKIP LOCKED`, and JSON filtering
   differs between the postgres and sqlite deployments.
+- A server restart must not kill runs in flight. A lease is 60 s, so after any outage longer than
+  that every lease is expired while its worker is alive and retrying; for
+  `AGENTIZ_LEASE_RESTART_GRACE_MS` (5 min) after process start such a lease is honoured and the
+  reaper reclaims nothing (`lib/leaseGrace.ts`). Any new lease-expiry check goes through
+  `leaseExpired()`, never a bare `lockedUntil < now`. The worker's half: heartbeats keep retrying,
+  and the result and stage milestones (`emit`, `retry=True`) are retried for ~14 min
+  (`RESULT_RETRY_DELAYS_SEC`) — a bare post that raises ends the job.
 - A pipeline's `spec.hooks` runs a bash/node script before the first stage and after the last one,
   in the same directory the agent works in. Values reach a script as `AGENTIZ_*` **environment
   variables**, never substituted into the script text — task titles come from an external tracker,
@@ -1014,6 +1021,49 @@
   checked against the matching page. Rules for screenshots are in the layer's `README.md`.
 - Keep documentation specific to Agentiz in `notes/` (a local symlink, not tracked).
 - Do not commit or publish changes unless explicitly requested.
+
+## Before pushing to `main`: no forgotten branches
+
+Every push to `main` (this repo **and** the `mobile-client` submodule — a separate repository with
+its own branches) starts with a sweep for work that never arrived there. A branch left "for later"
+is how a finished fix sits beside `main` for months while the same bug is fixed again. Run it in
+both repositories:
+
+```bash
+git fetch --all --prune
+git worktree list                         # every extra worktree is a branch somebody is in
+git branch --no-merged main -vv           # local branches with commits main does not have
+git branch -r --no-merged origin/main     # the same on the remote
+git log --oneline origin/main..main       # what this push will publish
+git stash list                            # stashes are unmerged work too
+```
+
+and the worker directories that check out these repositories (`/prj/workspaces/agentiz-server`,
+`/prj/workspaces/agentiz-app`, any perTask `<key>--<task>` clone): `status -s`, `branch -vv`,
+`stash list` — they are owned by the worker's user, so add `-c safe.directory='*'`.
+
+Every branch the sweep finds gets exactly **one** of three outcomes before the push, never "leave
+it as is":
+
+1. **Merge it** into `main` (rebase/resolve as needed) when its work is still wanted.
+2. **Mark it a dead end** when it will not be done but is worth keeping for the record — an
+   annotated tag in the `dead/` namespace that says why, then delete the branch (local and remote):
+   ```bash
+   git tag -a dead/<branch> <branch> -m "Dead end: <why it is not going to main>"
+   git push origin dead/<branch>
+   git branch -D <branch> && git push origin --delete <branch>
+   ```
+   The tag keeps the commits reachable and the reason findable (`git tag -l 'dead/*' -n9`), so
+   the sweep stops reporting it.
+3. **Delete it** when there is nothing in it worth keeping (already merged by content, a
+   superseded experiment). `git branch --merged main` branches are deleted without asking.
+
+A worktree whose branch is merged is removed (`git worktree remove <path>`, `git worktree prune`)
+— check `status -s` there first; a `T` on `local_modules/*` is the symlink-vs-submodule swap and is
+not work. Merging, tagging and deleting someone's branch are decisions for the user when the
+branch is not yours or its fate is not obvious: list what you found and ask, don't skip the sweep
+because of it. A branch whose name says it is a long-lived integration branch (`telegram/next` —
+the worker directories run on it) is fine as long as it points at `main` or behind it.
 
 ## Debugging a run that "starts but nothing happens"
 

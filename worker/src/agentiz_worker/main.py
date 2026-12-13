@@ -62,8 +62,9 @@ class WorkerError(RuntimeError):
     pass
 
 
-# Pauses between attempts to deliver a job result over a broken connection (about 4 minutes total).
-RESULT_RETRY_DELAYS_SEC = (5, 15, 30, 60, 120)
+# Pauses between attempts to deliver a job result over a broken connection (about 14 minutes total,
+# so a server restart of up to ten minutes costs nothing).
+RESULT_RETRY_DELAYS_SEC = (5, 15, 30, 60, 120, 120, 120, 120, 120, 120)
 
 
 class HttpStatusError(WorkerError):
@@ -329,19 +330,27 @@ class Client:
                 "workspaceGit": True, "jobKinds": ["pipeline", "workspace_commit_push", "workspace_reset", "workspace_remove"], "fileFetch": True,
                 "humanInput": {"modes": ["form"], "nativeRoundTrip": True, "durableResume": False}, "maxConcurrency": self.settings.slots}})[1]
 
-    def claim(self) -> dict[str, Any] | None:
-        status, data = self.request("POST", "/claims", {"schemaVersion": SCHEMA_VERSION,
-            "capabilities": {"executors": ["openhands-acp"], "workspaceModes": ["host", "docker"], "workspaceGit": True}})
+    def claim(self, lane: str | None = None) -> dict[str, Any] | None:
+        body: dict[str, Any] = {"schemaVersion": SCHEMA_VERSION,
+            "capabilities": {"executors": ["openhands-acp"], "workspaceModes": ["host", "docker"], "workspaceGit": True}}
+        if lane:
+            body["lane"] = lane
+        status, data = self.request("POST", "/claims", body)
         return data if status == 200 else None
 
-    def post(self, path: str, job: dict[str, Any], extra: dict[str, Any], timeout: float = 70) -> Any:
+    def post(self, path: str, job: dict[str, Any], extra: dict[str, Any], timeout: float = 70,
+             retry: bool | None = None) -> Any:
         body = {"schemaVersion": SCHEMA_VERSION, "attempt": job["attempt"], "leaseToken": job["leaseToken"], **extra}
-        if not path.endswith("/result"):
+        if not (path.endswith("/result") if retry is None else retry):
             return self.request("POST", path, body, timeout=timeout)[1]
         # A result is the one report that must arrive: after a commit job it is the only record that
         # the push happened. A dropped connection used to surface as "push_failed" on a commit that
         # was already on the remote, holding the directory until someone released it by hand. The
-        # server deduplicates results by resultId, so sending the same body again is safe.
+        # server deduplicates results by resultId, so sending the same body again is safe. A stage
+        # milestone (`retry=True`) waits the same way: posted bare, one landing on a server restart
+        # raised out of the job and killed a healthy agent. Events are deduplicated by eventId.
+        # The schedule outlasts a ten-minute outage; the server honours the lease that expired
+        # meanwhile for a while after it starts (lib/leaseGrace.ts).
         for delay in (*RESULT_RETRY_DELAYS_SEC, None):
             try:
                 return self.request("POST", path, body, timeout=timeout)[1]
@@ -771,14 +780,16 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
     # because the checkout needs it, and it must not reach a stored log or summary.
     redact = Redactor()
 
-    def send_events(events: list[dict[str, Any]]) -> None:
-        client.post(f"/jobs/{job['jobId']}/events:batch", job, {"events": events})
+    def send_events(events: list[dict[str, Any]], retry: bool = False) -> None:
+        client.post(f"/jobs/{job['jobId']}/events:batch", job, {"events": events}, retry=retry)
 
     def emit(kind: str, stage_id: str | None, message: str, level: str = "info") -> None:
         """Milestones (workspace/stage/hook), posted inline: their order against the job's result
         is part of the record, and there are only a handful of them per run."""
+        # Retried through a server outage: raised out of here, it used to end the job. The live
+        # stream below stays unretried — it drops lines rather than stall behind a dead server.
         send_events([{"eventId": str(uuid.uuid4()), "sequence": sequence.next(), "type": kind,
-            "stageExecutionId": stage_id, "level": level, "message": redact(message)}])
+            "stageExecutionId": stage_id, "level": level, "message": redact(message)}], retry=True)
 
     # Progress the agent produces mid-stage instead goes out on this thread — see live_events.py
     # for why posting it from the callback would stall the ACP turn.
@@ -1158,6 +1169,8 @@ def main() -> None:
         # Files people open from the panel or the phone (file_fetch.py). In this process, not a
         # slot: a slot is busy for the whole length of an agent's run.
         FileFetcher(settings.api_url, settings.token).start()
+    if not settings.once and os.environ.get("AGENTIZ_DELIVERY_LANE", "1") != "0":
+        start_delivery_lane(settings)
     if settings.slots > 1:
         run_slots(settings)
         return
@@ -1194,11 +1207,11 @@ def post_failure_result(client: Client, job: dict[str, Any], failure_result: dic
     client.post(path, job, slim)
 
 
-def job_loop(settings: Settings, client: Client | None = None) -> None:
+def job_loop(settings: Settings, client: Client | None = None, lane: str | None = None) -> None:
     """Claim and run jobs one after another. With slots, each slot process runs one of these."""
     client = client or Client(settings)
     while True:
-        job = client.claim()
+        job = client.claim(lane) if lane else client.claim()
         if job:
             try:
                 execute_job(client, job, settings)
@@ -1210,6 +1223,29 @@ def job_loop(settings: Settings, client: Client | None = None) -> None:
                 traceback.print_exc()
         if settings.once: return
         time.sleep(2)
+
+
+def start_delivery_lane(settings: Settings, restart_delay_sec: float = 5.0) -> threading.Thread:
+    """Serve git delivery jobs (push/reset/remove) beside the agent slots, never behind them.
+
+    Every slot can sit inside an agent run for hours; a push decided meanwhile used to wait for a
+    free slot, and after 15 minutes the server's reaper reopened it as `push_failed` with the
+    directory still reserved (smm-agent, 2026-12-08). The server answers this lane with delivery
+    jobs only and does not count them against `maxConcurrentJobs`. A thread, not a slot process:
+    those jobs run git and never touch the process environment the way an agent stage does.
+    """
+    def serve() -> None:
+        while True:
+            try:
+                job_loop(settings, lane="delivery")
+            except Exception:
+                traceback.print_exc()
+                time.sleep(restart_delay_sec)
+
+    thread = threading.Thread(target=serve, name="agentiz-delivery-lane", daemon=True)
+    thread.start()
+    print("delivery lane: started", flush=True)
+    return thread
 
 
 def _slot_main(settings: Settings, slot: int) -> None:

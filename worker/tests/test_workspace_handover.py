@@ -24,7 +24,7 @@ class RecordingClient:
     def __init__(self):
         self.result: dict | None = None
 
-    def post(self, path, job, body, timeout=70):
+    def post(self, path, job, body, timeout=70, retry=None):
         if path.endswith("/result"):
             self.result = body
         return {}

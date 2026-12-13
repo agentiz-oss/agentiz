@@ -33,6 +33,7 @@ import { AgentTaskWorkspace } from '../models/AgentTaskWorkspace';
 import { AgentTaskWorkspaceService } from './AgentTaskWorkspaceService';
 import { AgentWorkspaceProposalService } from './AgentWorkspaceProposalService';
 import { ActivityService } from './ActivityService';
+import { leaseExpired } from '../lib/leaseGrace';
 
 const SCHEMA_VERSION = 1;
 const DEFAULT_LEASE_MS = 60_000;
@@ -255,6 +256,7 @@ export class AgentWorkerApiService {
       lockMs: DEFAULT_LEASE_MS,
       leaseTokenHash: hashToken(leaseToken),
       pipelineOnly: worker.capabilities?.workspaceGit !== true,
+      deliveryOnly: payload.lane === 'delivery',
     });
 
     if (!job) return null;
@@ -1065,7 +1067,9 @@ export class AgentWorkerApiService {
     if (job.workerId !== worker.id || job.attempt !== attempt || job.leaseTokenHash !== hashToken(leaseToken)) {
       throw new WorkerApiError(409, 'Lease does not belong to this worker');
     }
-    if (job.lockedUntil && job.lockedUntil.getTime() < Date.now()) {
+    // Not a bare `lockedUntil < now`: right after a server restart every lease is expired, and its
+    // worker is alive and retrying (lib/leaseGrace.ts).
+    if (leaseExpired(job.lockedUntil)) {
       throw new WorkerApiError(409, 'Lease expired');
     }
     if (job.status !== 'leased' && job.status !== 'running') {
