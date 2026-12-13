@@ -138,6 +138,7 @@ import { up as upManagedWorkspaces, down as downManagedWorkspaces } from './umzu
 import { up as upTaskDependencies, down as downTaskDependencies } from './umzug/1788002500000_task_dependencies';
 import { up as upRequestSummary, down as downRequestSummary } from './umzug/1788002600000_request_summary';
 import { up as upHarnessPolicy, down as downHarnessPolicy } from './umzug/1788002700000_harness_policy';
+import { up as upWorkflowMarks, down as downWorkflowMarks } from './umzug/1788002800000_workflow_marks';
 
 export const umzugExports: Migration[] = [
   {
@@ -434,5 +435,11 @@ export const umzugExports: Migration[] = [
     timestamp: 1788002700000,
     up: upHarnessPolicy,
     down: downHarnessPolicy,
+  },
+  {
+    name: 'workflow_marks',
+    timestamp: 1788002800000,
+    up: upWorkflowMarks,
+    down: downWorkflowMarks,
   },
 ];

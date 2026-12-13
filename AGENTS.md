@@ -1330,3 +1330,10 @@ checks, publishes no branch image), `gh workflow run container.yml --ref <branch
   key). A model written for one harness (`AgentRole.model`, `stages[].model`) is never carried to
   another. Anything new that picks a harness goes through `chooseStageHarness`, not a second copy of
   the order. Long form: [`docs/guides/harness-policy.md`](docs/guides/harness-policy.md).
+- A flow reads subscription limits only through the nodes in `lib/workflow/capacityNodes.ts`
+  (`agentiz.capacity.window` / `.check`, `agentiz.project.idle`, `agentiz.cooldown`), whose window
+  arithmetic is the pure `lib/capacityWindows.ts`. A trigger that decides by polling keeps «already
+  fired» in `agentiz_workflow_marks`, never in memory: the engine's data store is in-memory, and a
+  restart must not repeat a point. `AgentRunJob.result` is stored through `compactJobResult` — a new
+  place that writes a worker's result to a JSONB column must too (Postgres refuses a value over
+  268 MB). Long form: [`docs/guides/capacity-nodes.md`](docs/guides/capacity-nodes.md).

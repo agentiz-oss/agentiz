@@ -37,6 +37,7 @@ import {
 } from './events';
 import { approvalRef, pipelineRunRef } from './engineBridge';
 import { ciStreakNode } from './ciStreakNode';
+import { capacityNodes } from './capacityNodes';
 import { manualTriggerNode } from './manualTriggerNode';
 import { tasksBatchNode, tasksFinishNode, tasksQuietNode } from './taskBatchNodes';
 import {
@@ -1586,4 +1587,5 @@ export const agentizWorkflowNodes: NodeTypeDefinition[] = [
   tasksQuietNode,
   ciStreakNode,
   manualTriggerNode,
+  ...capacityNodes,
 ];

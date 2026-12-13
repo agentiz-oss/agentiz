@@ -37,3 +37,58 @@ export function workerApiJsonBody(): RequestHandler {
 export function reserveWorkerApiBody(app: Express): void {
   app.use(WORKER_API_BASE, workerApiJsonBody());
 }
+
+/** A field of a stored job result above this is replaced by a note: its content lives elsewhere. */
+export const JOB_RESULT_FIELD_LIMIT = 1024 * 1024;
+
+const HEAVY_TOP = ['patch', 'patchBase64'];
+const HEAVY_OP_FIELDS = ['content', 'contentBase64'];
+
+function omitted(value: string): string {
+  return `[omitted: ${Buffer.byteLength(value, 'utf8')} bytes — kept in the run's diff, not repeated on the job]`;
+}
+
+/**
+ * What `AgentRunJob.result` (a JSONB column) keeps of a worker's result.
+ *
+ * The full result carries the diff three times — the text patch, the same patch as base64, and every
+ * file's content inside `fileOps` — and the run's diff row already stores what is needed from it
+ * (`AgentRunDiff.patch` and `.ops`). Nothing reads the job's copy back, but writing it whole is what
+ * killed results with big deliverables: Postgres refuses a jsonb value over 268 MB, so a 39 MB video
+ * (patch 97 MB + base64 130 MB + files 52 MB) answered HTTP 500 «total size of jsonb object elements
+ * exceeds the maximum», the worker retried for minutes, and the work ended in a proposal that could
+ * be neither approved nor released (2026-12-11, two proposals).
+ *
+ * Only fields above `JOB_RESULT_FIELD_LIMIT` are touched, so an ordinary result is stored exactly as
+ * before. Pure; exported for tests.
+ */
+export function compactJobResult(payload: unknown): Record<string, unknown> {
+  const source = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...source };
+  let compacted = false;
+  for (const key of HEAVY_TOP) {
+    const value = out[key];
+    if (typeof value === 'string' && value.length > JOB_RESULT_FIELD_LIMIT) {
+      out[key] = omitted(value);
+      compacted = true;
+    }
+  }
+  for (const key of ['fileOps', 'fileChanges']) {
+    const ops = out[key];
+    if (!Array.isArray(ops)) continue;
+    out[key] = ops.map((entry) => {
+      if (!entry || typeof entry !== 'object') return entry;
+      const copy: Record<string, unknown> = { ...(entry as Record<string, unknown>) };
+      for (const field of HEAVY_OP_FIELDS) {
+        const value = copy[field];
+        if (typeof value === 'string' && value.length > JOB_RESULT_FIELD_LIMIT) {
+          copy[field] = omitted(value);
+          compacted = true;
+        }
+      }
+      return copy;
+    });
+  }
+  if (compacted) out.resultCompacted = true;
+  return out;
+}

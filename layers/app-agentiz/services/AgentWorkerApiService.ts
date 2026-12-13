@@ -1,4 +1,4 @@
-import { MAX_PATCH_BYTES } from '../lib/workerApiBody';
+import { MAX_PATCH_BYTES, compactJobResult } from '../lib/workerApiBody';
 import { issueRunToken } from '../lib/agentApi/runToken';
 import { agentApiLevel } from '../lib/agentApi/level';
 import { createHash, randomUUID } from 'crypto';
@@ -401,7 +401,7 @@ export class AgentWorkerApiService {
         await AgentPipelineService.withholdFinalAction(run, task, summary, verdict, verdictReason);
         await run.update({ status: 'succeeded', finishedAt: new Date(), resultSummary: summary || null, errorMessage: null, verdict, verdictReason });
         await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, 'new');
-        await job.update({ status: 'succeeded', result: payload as unknown as Record<string, unknown>, lockedUntil: null });
+        await job.update({ status: 'succeeded', result: compactJobResult(payload), lockedUntil: null });
       } else {
         try {
           await AgentPipelineService.applyFinalAction({
@@ -415,13 +415,13 @@ export class AgentWorkerApiService {
           await run.update({ status: 'succeeded', finishedAt: new Date(), resultSummary: summary || null, errorMessage: null, verdict, verdictReason });
           const finalTaskStatus: AgentTaskStatus = AgentPipelineService.taskStatusAfter(run.pipelineSnapshot.finalAction);
           await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, finalTaskStatus);
-          await job.update({ status: 'succeeded', result: payload as unknown as Record<string, unknown>, lockedUntil: null });
+          await job.update({ status: 'succeeded', result: compactJobResult(payload), lockedUntil: null });
           await AgentPipelineService.log(run.id, run.projectId, null, 'info', `Worker job succeeded, task moved to "${finalTaskStatus}"`);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           await run.update({ status: 'failed', finishedAt: new Date(), resultSummary: summary || null, errorMessage: message, verdict, verdictReason });
           await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, 'failed');
-          await job.update({ status: 'failed', result: payload as unknown as Record<string, unknown>, lastError: message, lockedUntil: null });
+          await job.update({ status: 'failed', result: compactJobResult(payload), lastError: message, lockedUntil: null });
           await AgentPipelineService.log(run.id, run.projectId, null, 'error', `Final action failed: ${message}`);
         }
       }
@@ -430,7 +430,7 @@ export class AgentWorkerApiService {
       const taskStatus: AgentTaskStatus = terminal === 'cancelled' ? 'cancelled' : 'failed';
       await run.update({ status: terminal, finishedAt: new Date(), resultSummary: summary || null, errorMessage: payload.errorMessage ?? null, verdict, verdictReason });
       await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, taskStatus);
-      await job.update({ status: terminal, result: payload as unknown as Record<string, unknown>, lastError: payload.errorMessage ?? null, lockedUntil: null });
+      await job.update({ status: terminal, result: compactJobResult(payload), lastError: payload.errorMessage ?? null, lockedUntil: null });
       await AgentPipelineService.log(run.id, run.projectId, null, terminal === 'cancelled' ? 'warn' : 'error', `Worker job ${terminal}: ${payload.errorMessage ?? summary}`);
       // A failure is what a person most needs to see in the task thread, so it reports too.
       await AgentPipelineService.reportToTaskThread(
@@ -600,7 +600,7 @@ export class AgentWorkerApiService {
       await proposal.update({ status: 'rejected', rejectedAt: new Date(), reservationKey: null, lastError: payload.errorMessage ?? 'Git preflight failed' });
       const terminal = payload.status === 'cancelled' ? 'cancelled' : 'failed';
       await run.update({ status: terminal, finishedAt: new Date(), resultSummary: summary || null, errorMessage: payload.errorMessage ?? null, verdict, verdictReason });
-      await job.update({ status: terminal, result: payload as unknown as Record<string, unknown>, lastError: payload.errorMessage ?? null, lockedUntil: null });
+      await job.update({ status: terminal, result: compactJobResult(payload), lastError: payload.errorMessage ?? null, lockedUntil: null });
       await task.update({ status: terminal });
       return { schemaVersion: SCHEMA_VERSION, deduplicated: false, terminalRunStatus: terminal, proposalStatus: 'rejected' };
     }
@@ -614,7 +614,7 @@ export class AgentWorkerApiService {
       // otherwise the database says the path is free while every later worker run rejects it.
       const cleanupProposal = await AgentWorkspaceProposalService.resetAfterUnreviewableFailure(proposal, failureReason);
       await run.update({ status: payload.status, finishedAt: new Date(), resultSummary: summary || null, errorMessage: payload.errorMessage ?? null, verdict, verdictReason });
-      await job.update({ status: payload.status, result: payload as unknown as Record<string, unknown>, lastError: payload.errorMessage ?? null, lockedUntil: null });
+      await job.update({ status: payload.status, result: compactJobResult(payload), lastError: payload.errorMessage ?? null, lockedUntil: null });
       await AgentRunInteractionService.setTaskStatusConsideringActiveRuns(task.id, payload.status === 'succeeded' ? 'done' : payload.status);
       await AgentPipelineService.reportToTaskThread(
         run,
@@ -654,7 +654,7 @@ export class AgentWorkerApiService {
       // `targetBranch` for a proposal that opens a new branch, the checkout's own branch otherwise.
       branch: proposal.targetBranch ?? proposal.baseBranch ?? null,
       baseSha: proposal.baseSha, baseRef: proposal.baseBranch, verdict, verdictReason });
-    await job.update({ status: runTerminal, result: payload as unknown as Record<string, unknown>, lastError: payload.errorMessage ?? null, lockedUntil: null });
+    await job.update({ status: runTerminal, result: compactJobResult(payload), lastError: payload.errorMessage ?? null, lockedUntil: null });
     await task.update({ status: 'waiting_review' });
     await AgentPipelineService.reportToTaskThread(run, task,
       payload.errorMessage ? `Запуск ${runTerminal}: ${payload.errorMessage}` : summary || `Workspace revision ${proposal.revision} готова к проверке`);
@@ -735,7 +735,7 @@ export class AgentWorkerApiService {
             { proposalId: proposal.id, workerId: proposal.workerId, stashSha: payload.stashSha ?? null });
         }
       }
-      await job.update({ status: 'succeeded', result: payload as unknown as Record<string, unknown>, lockedUntil: null, lastError: null });
+      await job.update({ status: 'succeeded', result: compactJobResult(payload), lockedUntil: null, lastError: null });
     } else {
       const message = payload.errorMessage ?? payload.summary ?? `${job.jobKind} failed`;
       if (payload.status === 'failed' && payload.errorClass === 'transient'
@@ -744,7 +744,7 @@ export class AgentWorkerApiService {
       }
       const failedStatus = job.jobKind === 'workspace_commit_push' ? 'push_failed' : 'reset_failed';
       await proposal.update({ status: failedStatus, lastError: message });
-      await job.update({ status: payload.status === 'cancelled' ? 'cancelled' : 'failed', result: payload as unknown as Record<string, unknown>, lockedUntil: null, lastError: message });
+      await job.update({ status: payload.status === 'cancelled' ? 'cancelled' : 'failed', result: compactJobResult(payload), lockedUntil: null, lastError: message });
       await AgentTask.update({ status: 'waiting_review' }, { where: { id: proposal.taskId } });
       await ActivityService.record({
         type: `proposal.${failedStatus}`,
@@ -788,7 +788,7 @@ export class AgentWorkerApiService {
       lockedUntil: null,
       availableAt: retryAt,
       transientRetries: retry,
-      result: payload as unknown as Record<string, unknown>,
+      result: compactJobResult(payload),
       lastError: message,
     });
     await proposal.update({ status: queuedStatus, lastError: message });

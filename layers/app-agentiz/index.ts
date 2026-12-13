@@ -46,6 +46,7 @@ import { AgentWorkflowRun } from './models/AgentWorkflowRun';
 import { AgentApprovalRequest } from './models/AgentApprovalRequest';
 import { AgentConfigRevision } from './models/AgentConfigRevision';
 import { AgentWorkflowVariable } from './models/AgentWorkflowVariable';
+import { AgentWorkflowMark } from './models/AgentWorkflowMark';
 import { AgentTaskWorkspace } from './models/AgentTaskWorkspace';
 import { AgentCapacityService } from './services/AgentCapacityService';
 import { AgentJobReaperService } from './services/AgentJobReaperService';
@@ -167,6 +168,7 @@ export class AppAgentiz extends AbstractApp {
         // History of a director's configuration changes; read through the Agent API only.
         AgentConfigRevision,
         AgentWorkflowVariable,
+        AgentWorkflowMark,
         // A worker directory that belongs to one task and is removed after its PR is merged.
         AgentTaskWorkspace,
         // «Задача ждёт задачу» — edges started by TaskDependencyService.

@@ -169,6 +169,9 @@ const overviewTool: IMcpTool = {
         buildTime: process.env.BUILD_TIME ?? null,
         processStartedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
         uptimeSec: Math.round(process.uptime()),
+        // `trigger.cron` (`dailyAt`, `weekdays`) counts in this zone, and it has no setting of its own.
+        timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        utcOffsetMinutes: -new Date().getTimezoneOffset(),
       },
       workerRuntime: {
         workerApiEnabled: AgentWorkerApiService.isEnabled(),
