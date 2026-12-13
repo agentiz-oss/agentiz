@@ -57,6 +57,7 @@ const harnessPlanTool: IMcpTool = {
       pipeline: { id: spec.id, name: spec.name },
       policy: plan.policy ? { enabled: plan.policy.enabled, rules: plan.policy.rules?.length ?? 0, hasDefault: plan.policy.default !== undefined } : null,
       capacity: plan.capacity,
+      variables: plan.variables,
       stages: plan.stages.map((stage, index) => ({
         order: stages[index].order,
         stageRole: stages[index].role,

@@ -19,6 +19,7 @@ import { AgentHarnessSubscription } from '../models/AgentHarnessSubscription';
 import { AgentProject } from '../models/AgentProject';
 import { AgentRole } from '../models/AgentRole';
 import { AgentWorker } from '../models/AgentWorker';
+import { AgentWorkflowVariable } from '../models/AgentWorkflowVariable';
 import { AgentWorkerHarness } from '../models/AgentWorkerHarness';
 import {
   chooseStageHarness,
@@ -62,6 +63,8 @@ export interface HarnessPlanInput {
 export interface HarnessPlan {
   policy: HarnessPolicy | null;
   capacity: HarnessCapacityView;
+  /** The workflow variables a `use.variable` choice read — empty when the policy names none. */
+  variables: Record<string, unknown>;
   stages: StageHarnessPlan[];
 }
 
@@ -85,6 +88,12 @@ export class HarnessPolicyService {
       // project over it would be worse than running the roles on their own harness.
       return { policy: null, problem: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  /** The project's value variables (not actions) by key — what `use.variable` in a policy reads. */
+  static async variablesFor(projectId: string): Promise<Record<string, unknown>> {
+    const rows = await AgentWorkflowVariable.findAll({ where: { projectId }, attributes: ['key', 'type', 'value'] });
+    return Object.fromEntries(rows.filter((row) => row.type !== 'action').map((row) => [row.key, row.value]));
   }
 
   /**
@@ -148,6 +157,9 @@ export class HarnessPolicyService {
     // Capacity is only read when somebody might use it: it costs queries on every queued run.
     const needsCapacity = !manualExecutor && Boolean(policy?.enabled);
     const capacity = needsCapacity ? await this.capacityView(input.workerId, now) : {};
+    // Same economy for variables: one query, and only for a policy that actually points at one.
+    const usesVariables = !manualExecutor && Boolean(policy?.enabled) && JSON.stringify(policy).includes('"variable"');
+    const variables = usesVariables ? await this.variablesFor(input.projectId) : {};
 
     const stages: StageHarnessPlan[] = [];
     let previous: string | null = null;
@@ -171,6 +183,7 @@ export class HarnessPolicyService {
         policy,
         capacity,
         previousHarness: previous,
+        variables,
       });
       const variant = decision.harness ? support.variants[decision.harness] ?? null : null;
       // `acpCommand` is replaced only when the chosen harness has its own declared command. The
@@ -186,7 +199,7 @@ export class HarnessPolicyService {
       });
       previous = decision.harness ?? previous;
     }
-    return { policy, capacity, stages };
+    return { policy, capacity, variables, stages };
   }
 
   /**

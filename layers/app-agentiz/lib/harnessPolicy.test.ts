@@ -175,6 +175,63 @@ describe('policy rules', () => {
   });
 });
 
+describe('use.variable — one hand-turned switch', () => {
+  const switchTo = (value: unknown, over: Partial<StageHarnessInput> = {}) =>
+    chooseStageHarness(input({ policy: policy({ default: { variable: 'engine' } }), variables: { engine: value }, ...over }));
+
+  it('follows the variable and says so in the reason', () => {
+    expect(switchTo('codex')).toMatchObject({ harness: 'codex', source: 'policy' });
+    expect(switchTo('codex').reason).toMatch(/переменная «engine» = codex/);
+    expect(switchTo('claude')).toMatchObject({ harness: 'claude', source: 'policy' });
+  });
+
+  it('tolerates case and spaces a person types into a text box', () => {
+    expect(switchTo('  Codex ').harness).toBe('codex');
+  });
+
+  it('an exception rule above it keeps a role where it is, whatever the switch says', () => {
+    const pinned = policy({ rules: [{ when: { roles: ['content'] }, use: 'claude' }], default: { variable: 'engine' } });
+    expect(chooseStageHarness(input({ policy: pinned, variables: { engine: 'codex' } }))).toMatchObject({ harness: 'claude' });
+    expect(chooseStageHarness(input({ policy: pinned, variables: { engine: 'codex' }, stage: { agentRoleKey: 'ads', role: 'do' } }))).toMatchObject({ harness: 'codex' });
+  });
+
+  it('a role that cannot run the harness stays on its own and the reason names it', () => {
+    const decision = switchTo('codex', { support: claudeOnly });
+    expect(decision).toMatchObject({ harness: 'claude', source: 'role' });
+    expect(decision.reason).toMatch(/не умеет codex/);
+  });
+
+  it.each([
+    ['a missing variable', undefined, /не найдена/],
+    ['an empty one', '   ', /пуста/],
+    ['"auto"', 'auto', /пуста/],
+    ['a value that is no harness key', 'Claude Code', /не ключ харнесса/],
+    ['a non-text value', 42, /не ключ харнесса|пуста/],
+  ])('%s leaves the role on its own harness', (_name, value, message) => {
+    const decision = chooseStageHarness(input({ policy: policy({ default: { variable: 'engine' } }), variables: value === undefined ? {} : { engine: value } }));
+    expect(decision).toMatchObject({ harness: 'claude', source: 'role' });
+    expect(decision.reason).toMatch(message as RegExp);
+  });
+
+  it('is overridden by a run parameter, an engine: tag and a pinned stage like any policy', () => {
+    expect(switchTo('codex', { runHarness: 'claude' }).harness).toBe('claude');
+    expect(switchTo('claude', { taskTags: ['engine:codex'] }).harness).toBe('codex');
+  });
+
+  it('an exhausted harness holds the job at its gate rather than silently using the other one', () => {
+    const decision = switchTo('codex', { capacity: { ...open, codex: { gated: true, windows: {} } } });
+    expect(decision).toMatchObject({ harness: 'codex', source: 'policy' });
+    expect(decision.reason).toMatch(/ждёт codex/);
+  });
+
+  it('validates: exclusive with prefer/balance, key shaped like a variable', () => {
+    expect(validateHarnessPolicy({ enabled: true, default: { variable: 'engine' } }).default).toEqual({ variable: 'engine' });
+    expect(() => validateHarnessPolicy({ enabled: true, default: { variable: 'engine', prefer: ['codex'] } })).toThrow(/not prefer and variable/);
+    expect(() => validateHarnessPolicy({ enabled: true, default: { variable: '1 engine' } })).toThrow(/key of a workflow variable/);
+    expect(() => validateHarnessPolicy({ enabled: true, default: { variable: 7 } })).toThrow(/key of a workflow variable/);
+  });
+});
+
 describe('validateHarnessPolicy', () => {
   it('accepts the documented shape and the string shorthand', () => {
     const valid = validateHarnessPolicy({
@@ -191,7 +248,7 @@ describe('validateHarnessPolicy', () => {
     [{}, /enabled/],
     [{ enabled: true, ruless: [] }, /unknown field/],
     [{ enabled: true, rules: [{ use: { prefr: ['x'] } }] }, /unknown field/],
-    [{ enabled: true, rules: [{ use: { prefer: ['a'], balance: ['b'] } }] }, /not both/],
+    [{ enabled: true, rules: [{ use: { prefer: ['a'], balance: ['b'] } }] }, /not prefer and balance/],
     [{ enabled: true, rules: [{ when: { tagz: ['a'] }, use: 'claude' }] }, /unknown field/],
     [{ enabled: true, rules: [{ use: 'Claude Code' }] }, /not a harness key/],
     [{ enabled: true, default: { prefer: ['auto'] } }, /not a harness key/],

@@ -30,6 +30,8 @@ export const AUTO_HARNESS = 'auto';
 export const ENGINE_TAG_PREFIX = 'engine:';
 /** A harness key is a lower-case token: it ends up in tags, URLs and capacity bindings. */
 export const HARNESS_KEY_PATTERN = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+/** Workflow variable keys (`lib/workflow/variables.ts`): what `use.variable` may name. */
+const VARIABLE_KEY_PATTERN = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
 const REASONING_LEVELS: AgentReasoningLevel[] = ['low', 'medium', 'high', 'xhigh'];
 
 export class HarnessPolicyError extends Error {}
@@ -126,22 +128,26 @@ function harnessKeys(value: unknown, where: string): string[] {
   return keys;
 }
 
-/** `"codex"` or `{ prefer | balance, differFromPrevious }` → the object form. Throws on anything else. */
+/** `"codex"` or `{ prefer | balance | variable, differFromPrevious }` → the object form. Throws on anything else. */
 export function normalizeChoice(value: unknown, where: string): HarnessChoice {
   if (typeof value === 'string') {
     harnessKeys([value], where);
     return { prefer: [value.trim()] };
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new HarnessPolicyError(`${where} must be a harness key or { prefer | balance, differFromPrevious }`);
+    throw new HarnessPolicyError(`${where} must be a harness key or { prefer | balance | variable, differFromPrevious }`);
   }
   const choice = value as Record<string, unknown>;
-  onlyKeys(choice, ['prefer', 'balance', 'differFromPrevious'], where);
-  if (choice.prefer !== undefined && choice.balance !== undefined) {
-    throw new HarnessPolicyError(`${where}: give either "prefer" (first that may take work) or "balance" (the one with most room), not both`);
+  onlyKeys(choice, ['prefer', 'balance', 'variable', 'differFromPrevious'], where);
+  const given = ['prefer', 'balance', 'variable'].filter((name) => choice[name] !== undefined);
+  if (given.length > 1) {
+    throw new HarnessPolicyError(`${where}: give one of "prefer" (first that may take work), "balance" (the one with most room) or "variable" (what a workflow variable says), not ${given.join(' and ')}`);
   }
-  if (choice.prefer === undefined && choice.balance === undefined) {
-    throw new HarnessPolicyError(`${where} needs "prefer" or "balance"`);
+  if (!given.length) {
+    throw new HarnessPolicyError(`${where} needs "prefer", "balance" or "variable"`);
+  }
+  if (choice.variable !== undefined && (typeof choice.variable !== 'string' || !VARIABLE_KEY_PATTERN.test(choice.variable.trim()))) {
+    throw new HarnessPolicyError(`${where}.variable must be the key of a workflow variable (letters, digits, _; starts with a letter)`);
   }
   if (choice.differFromPrevious !== undefined && typeof choice.differFromPrevious !== 'boolean') {
     throw new HarnessPolicyError(`${where}.differFromPrevious must be true or false`);
@@ -149,6 +155,7 @@ export function normalizeChoice(value: unknown, where: string): HarnessChoice {
   return {
     ...(choice.prefer !== undefined ? { prefer: harnessKeys(choice.prefer, `${where}.prefer`) } : {}),
     ...(choice.balance !== undefined ? { balance: harnessKeys(choice.balance, `${where}.balance`) } : {}),
+    ...(choice.variable !== undefined ? { variable: (choice.variable as string).trim() } : {}),
     ...(choice.differFromPrevious !== undefined ? { differFromPrevious: choice.differFromPrevious as boolean } : {}),
   };
 }
@@ -254,6 +261,8 @@ export interface StageHarnessInput {
   capacity: HarnessCapacityView;
   /** The harness the previous stage of this run got, for `differFromPrevious`. */
   previousHarness: string | null;
+  /** The project's workflow variables by key (text/number/boolean values) — what `use.variable` reads. */
+  variables?: Record<string, unknown>;
 }
 
 export interface HarnessDecision {
@@ -292,8 +301,34 @@ function load(harness: string, policy: HarnessPolicy, capacity: HarnessCapacityV
   return ratios.length ? Math.max(...ratios) : 0;
 }
 
+/**
+ * `use.variable`: the harness is the variable's current text. The value is read per stage at queue
+ * time, so flipping it affects the next run that gets queued and never one already in flight.
+ * Anything that is not a usable key leaves the role on its own harness, said plainly in the reason —
+ * a typo in the knob must not stop work, but it must not pass unnoticed either.
+ */
+function fromVariable(choice: HarnessChoice, input: StageHarnessInput, label: string): HarnessDecision {
+  const name = choice.variable as string;
+  const { supported } = input.support;
+  const own = input.support.legacyKey ?? supported[0] ?? null;
+  const raw = input.variables?.[name];
+  const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  const tag = `${label}, переменная «${name}»`;
+  if (raw === undefined) {
+    return { harness: own, source: 'role', supported, reason: `${tag} не найдена в проекте — остаётся харнесс роли` };
+  }
+  if (!value || value === AUTO_HARNESS) {
+    return { harness: own, source: 'role', supported, reason: `${tag} пуста — остаётся харнесс роли` };
+  }
+  if (!HARNESS_KEY_PATTERN.test(value)) {
+    return { harness: own, source: 'role', supported, reason: `${tag} = ${JSON.stringify(raw)} — это не ключ харнесса, остаётся харнесс роли` };
+  }
+  return fromChoice({ prefer: [value], ...(choice.differFromPrevious !== undefined ? { differFromPrevious: choice.differFromPrevious } : {}) }, input, `${tag} = ${value}`);
+}
+
 function fromChoice(raw: string | HarnessChoice, input: StageHarnessInput, label: string): HarnessDecision {
   const choice = normalizeChoice(raw, label);
+  if (choice.variable) return fromVariable(choice, input, label);
   const policy = input.policy as HarnessPolicy;
   const { supported } = input.support;
   const listed = (choice.balance ?? choice.prefer ?? supported);

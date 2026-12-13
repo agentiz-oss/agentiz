@@ -340,6 +340,12 @@ export interface HarnessRuleWhen {
 export interface HarnessChoice {
   prefer?: string[];
   balance?: string[];
+  /**
+   * The harness is whatever the project's text workflow variable of this key holds right now
+   * (`codex`, `claude`, …): one knob a person turns by hand, no capacity logic. Exclusive with
+   * `prefer` / `balance`. An empty or unknown value leaves each role on its own harness.
+   */
+  variable?: string;
   /** Prefer a harness other than the previous stage's — a reviewer on a different model than the author. */
   differFromPrevious?: boolean;
 }

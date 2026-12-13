@@ -29,6 +29,7 @@ import { AgentRun } from '../models/AgentRun';
 import { AgentTask } from '../models/AgentTask';
 import { AgentWorker } from '../models/AgentWorker';
 import { AgentWorkerHarness } from '../models/AgentWorkerHarness';
+import { AgentWorkflowVariable } from '../models/AgentWorkflowVariable';
 import { AgentWorkerJobBuilder } from './AgentPipelineService';
 import { AgentCapacityService } from './AgentCapacityService';
 import { HarnessPolicyService } from './HarnessPolicyService';
@@ -220,6 +221,46 @@ describe('harness choice in the run snapshot', () => {
       const snapshot = await snapshotOf(spec([{ agentRoleKey: 'dual' }]));
       expect(snapshot.stages[0].harness.key).toBe('claude');
       expect((await HarnessPolicyService.policyFor(project.id)).problem).toMatch(/unknown field/);
+    });
+  });
+
+  describe('the manual switch (use.variable)', () => {
+    const setEngine = async (value: unknown) => {
+      const existing = await AgentWorkflowVariable.findOne({ where: { projectId: project.id, key: 'engine' } });
+      if (existing) await existing.update({ value });
+      else await AgentWorkflowVariable.create({ projectId: project.id, key: 'engine', type: 'text', value, label: 'Харнесс' } as any);
+    };
+    const policy = { enabled: true, rules: [{ when: { roles: ['writer'] }, use: 'claude', note: 'остаётся' }], default: { variable: 'engine' } };
+
+    it('one value turns every role that is not pinned, and the next run follows the next value', async () => {
+      await project.update({ harnessPolicy: policy });
+      await setEngine('codex');
+      const first = await snapshotOf(spec([{ agentRoleKey: 'dual' }, { agentRoleKey: 'writer' }]));
+      expect(first.stages.map((stage: any) => stage.harness.key)).toEqual(['codex', 'claude']);
+      expect(first.stages[0].agent.config.acpCommand).toEqual(CODEX);
+      expect(first.stages[0].agent.model).toBe('gpt-5.5');
+      expect(first.stages[0].harness.reason).toMatch(/переменная «engine» = codex/);
+
+      await setEngine('claude');
+      const second = await snapshotOf(spec([{ agentRoleKey: 'dual' }]));
+      expect(second.stages[0].harness.key).toBe('claude');
+      expect(second.stages[0].agent.model).toBe('claude-opus-5-5');
+    });
+
+    it('an unset variable changes nothing for anyone', async () => {
+      await project.update({ harnessPolicy: policy });
+      const snapshot = await snapshotOf(spec([{ agentRoleKey: 'dual' }]));
+      expect(snapshot.stages[0].harness).toMatchObject({ key: 'claude', source: 'role' });
+      expect(snapshot.stages[0].harness.reason).toMatch(/не найдена/);
+    });
+
+    it('is read only when the policy points at a variable, and an action variable is never a value', async () => {
+      await project.update({ harnessPolicy: { enabled: true, default: 'codex' } });
+      expect((await HarnessPolicyService.plan({ projectId: project.id, taskTags: [], stages: spec([{ agentRoleKey: 'dual' }]).stages as any, workerId: null, override: null })).variables).toEqual({});
+      await AgentWorkflowVariable.create({ projectId: project.id, key: 'engine', type: 'action', value: null, label: 'x' } as any);
+      await project.update({ harnessPolicy: policy });
+      const plan = await HarnessPolicyService.plan({ projectId: project.id, taskTags: [], stages: spec([{ agentRoleKey: 'dual' }]).stages as any, workerId: null, override: null });
+      expect(plan.variables).toEqual({});
     });
   });
 
