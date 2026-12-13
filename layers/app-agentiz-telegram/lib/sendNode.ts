@@ -3,6 +3,7 @@ import { AgentTelegramChat } from '../models/AgentTelegramChat';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { api } from './bot';
 import { fitMessage, renderTemplate } from './mention';
+import { closeInboxRequests, openInboxRequest } from './inbox';
 
 /**
  * «Написать в Telegram»: one text from the graph into the project's chat — a release notice, the
@@ -76,6 +77,8 @@ export const telegramSendNode: NodeTypeDefinition = {
       },
       projectId: { type: 'string', title: 'Проект (id)', description: 'Если в payload нет ни chatId, ни projectId' },
       reply: { type: 'boolean', title: 'Ответом на сообщение', description: 'Ответить на payload.messageId', default: false },
+      inboxCategory: { type: 'string', title: 'Заявка во «Входящие»', description: 'Если задано — сообщение ещё и заявка во «Входящих» в этой группе («Застряло: публикация»). Пока одна открыта, повтор только обновляет её текст' },
+      closeInboxCategory: { type: 'string', title: 'Закрыть заявки', description: 'Закрывает открытые заявки этой группы (то, что застряло, прошло)' },
       thread: { type: 'string', title: 'Ветка', enum: ['', 'note', 'answer', 'published'], description: 'Что значит ответ на это сообщение (нужен payload.taskId; для published — payload.sourceTaskIds: ответ заводит продолжение опубликованной задачи)' },
     },
   },
@@ -107,6 +110,18 @@ export const telegramSendNode: NodeTypeDefinition = {
       const thread = String(ctx.config.thread ?? '').trim();
       const taskId = typeof payload.taskId === 'string' ? payload.taskId : '';
       const sourceTaskIds = Array.isArray(payload.sourceTaskIds) ? payload.sourceTaskIds.map(String).filter(Boolean) : [];
+
+      // The inbox, beside the chat: stuck things are not only read where somebody happens to look.
+      const projectOfMessage = String(payload.projectId ?? ctx.config.projectId ?? '').trim();
+      const inboxCategory = String(ctx.config.inboxCategory ?? '').trim();
+      const closeCategory = String(ctx.config.closeInboxCategory ?? '').trim();
+      if (projectOfMessage && inboxCategory) {
+        await openInboxRequest({
+          projectId: projectOfMessage, taskId: taskId || null, key: `telegram.send:${inboxCategory}`, category: inboxCategory,
+          title: text.split('\n')[0].slice(0, 200), text, askedBy: 'Процесс',
+        });
+      }
+      if (projectOfMessage && closeCategory) await closeInboxRequests(projectOfMessage, `telegram.send:${closeCategory}`, 'Прошло само');
 
       const sentMessageIds: number[] = [];
       for (const chatId of chatIds) {

@@ -13,6 +13,8 @@ import { telegramPanelRoutes } from './lib/panelRoutes';
 import { createTelegramRouter } from './lib/router';
 import { telegramMcpTools } from './mcp/telegramTools';
 import { transcribe } from './lib/transcribe';
+import { answerFromInbox } from './lib/inbox';
+import { registerApprovalDecidedListener, unregisterApprovalDecidedListener } from '../app-agentiz/lib/approvalListeners';
 import type { SpeechToTextProvider } from '../app-agentiz/lib/speechToText';
 
 const APP_ID = 'app-agentiz-telegram';
@@ -63,6 +65,7 @@ export class AppAgentizTelegram extends AbstractApp {
     // Root app, not the Adminizer prefix: Telegram authenticates with the webhook secret, not a session.
     this.appManager.app.use(TELEGRAM_API_BASE, createTelegramRouter());
     startSweeper();
+    registerApprovalDecidedListener('agentiz-telegram', (approval, answer) => answerFromInbox(approval, answer));
 
     // Re-assert the webhook on every start: AGENTIZ_PUBLIC_URL may have changed, and a bot whose
     // webhook points elsewhere receives nothing with nothing logged. Out of band — Telegram being
@@ -83,6 +86,7 @@ export class AppAgentizTelegram extends AbstractApp {
 
   async unmount(): Promise<void> {
     stopSweeper();
+    unregisterApprovalDecidedListener('agentiz-telegram');
   }
 }
 

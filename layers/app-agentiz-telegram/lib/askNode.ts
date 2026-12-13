@@ -4,6 +4,7 @@ import { AgentTelegramBatch } from '../models/AgentTelegramBatch';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
 import { api } from './bot';
 import { mentionOf } from './mention';
+import { openInboxRequest, QUESTION_CATEGORY, QUESTION_KEY } from './inbox';
 
 /**
  * «Спросить в Telegram»: the clarifying question goes back to the chat the task came from, as a
@@ -32,6 +33,13 @@ const docs: NodeDocumentation = {
 написали комментарий» — на нём строится следующий круг разбора. Обычное сообщение в чат без reply
 станет новой задачей, а не ответом.
 
+## Во «Входящие»
+
+С настройкой «Положить во «Входящие»» вопрос ещё и заявка (группа «Уточнения из Telegram»): её видно в
+панели и на телефоне. Ответить можно там или ответом на сообщение бота: из панели ответ идёт в задачу
+комментарием (круг разбора начнётся заново) и бот пишет в чат, что вопрос решён; из чата заявка
+закрывается сама. Заявка не держит поток, поэтому круг по комментарию не блокируется.
+
 ## Пустой вопрос
 
 Если вопроса нет (\`Вопрос\` и \`verdictReason\` пусты), узел спрашивает общими словами, что
@@ -54,6 +62,12 @@ export const telegramAskNode: NodeTypeDefinition = {
         type: 'string',
         title: 'Вопрос',
         description: 'Шаблон. Пусто = {{payload.verdictReason}} — то, что агент разбора счёл непонятным',
+      },
+      inbox: {
+        type: 'boolean',
+        title: 'Положить во «Входящие»',
+        description: 'Вопрос ещё и заявка во «Входящих» панели и телефона (группа «Уточнения из Telegram»). Ответ там или в чате решает вопрос в обоих местах',
+        default: false,
       },
       waitingText: {
         type: 'string',
@@ -88,6 +102,12 @@ export const telegramAskNode: NodeTypeDefinition = {
       await AgentTelegramThread.create({
         chatId: batch.chatId, messageId: sent.message_id, taskId, kind: 'question', text: question, answeredAt: null,
       });
+      if (ctx.config.inbox === true) {
+        await openInboxRequest({
+          projectId: task.projectId, taskId: task.id, key: QUESTION_KEY, category: QUESTION_CATEGORY,
+          title: `Уточнение: ${task.title}`.slice(0, 250), text: question, askedBy: 'Разбор задачи',
+        });
+      }
       const waitingText = String(ctx.config.waitingText ?? '').trim() || DEFAULT_WAITING_TEXT;
       await task.update({ workflowStatus: waitingText.slice(0, 250), workflowStatusAt: new Date() });
 

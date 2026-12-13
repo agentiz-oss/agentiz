@@ -19,6 +19,10 @@ import { AgentMediaSettings, AgentTelegramBatch, AgentTelegramBot, AgentTelegram
 import { AgentTaskComment } from '../app-agentiz/models/AgentTaskComment';
 import { storeAttachment } from '../app-agentiz/lib/taskAttachments';
 import { telegramAskNode } from './lib/askNode';
+import { AgentApprovalRequest } from '../app-agentiz/models/AgentApprovalRequest';
+import { ApprovalService } from '../app-agentiz/services/ApprovalService';
+import { answerFromInbox } from './lib/inbox';
+import { registerApprovalDecidedListener, unregisterApprovalDecidedListener } from '../app-agentiz/lib/approvalListeners';
 import { analyze, originalReference } from './lib/mediaNode';
 import { execFileSync } from 'child_process';
 import { claimWindow, closeDueBatches, extractMessage, releaseWindow } from './lib/batches';
@@ -324,6 +328,53 @@ describe('telegram bot', () => {
     const batches = await AgentTelegramBatch.findAll({ where: { status: 'open' } });
     expect(batches).toHaveLength(2);
     expect(batches.find((batch) => batch.messages.some((item) => item.continuesTaskId))!.messages[0].continuesTaskId).toBe(older.id);
+  });
+
+  it('inbox: a question is also a request; an answer in the panel reaches the task and the chat, an answer in the chat closes the request', async () => {
+    const chat = await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'group', linkedBy: null, isActive: true, lastMessageAt: null });
+    const ask = async (name: string) => {
+      const task = await AgentTask.create({ projectId, externalId: `local:${name}`, title: name, status: 'done', priority: 'normal', tags: ['telegram'] } as any);
+      await AgentTelegramBatch.create({ chatId: chat.chatId, projectId, status: 'closed', openedAt: new Date(), closesAt: new Date(), closedAt: new Date(), taskId: task.id, number: 1, error: null, messages: [{ messageId: 5, date: new Date().toISOString(), from: 'Иван', text: 'x', media: null }], files: null } as any);
+      await telegramAskNode.executor!.execute(context({ inbox: true }, { taskId: task.id, verdictReason: 'Какая кнопка?' }));
+      return task;
+    };
+    registerApprovalDecidedListener('test-telegram', (approval, answer) => answerFromInbox(approval, answer));
+    try {
+      const task = await ask('Кнопка');
+      const request = (await AgentApprovalRequest.findOne({ where: { taskId: task.id, status: 'pending' } }))!;
+      expect(request).toMatchObject({ category: 'Уточнения из Telegram', nodeId: 'telegram.ask', question: 'Какая кнопка?' });
+      // The same question again refreshes the row, it does not pile up.
+      await telegramAskNode.executor!.execute(context({ inbox: true }, { taskId: task.id, verdictReason: 'Какая именно кнопка?' }));
+      expect(await AgentApprovalRequest.count({ where: { taskId: task.id, status: 'pending' } })).toBe(1);
+
+      await ApprovalService.decide({ approvalId: request.id, decision: 'approved', comment: 'синяя, внизу', actor: { id: 1, isAdministrator: true, fullName: 'Иван' } } as any);
+      const comment = (await AgentTaskComment.findAll({ where: { taskId: task.id } })).find((item) => item.body.includes('синяя, внизу'))!;
+      expect(comment.authorKind).toBe('human');
+      expect((comment.meta as any).silent).toBeUndefined();
+      expect(telegram.sent.at(-1)!.text).toContain('Вопрос решён в панели');
+      expect((await AgentTelegramThread.findOne({ where: { taskId: task.id, kind: 'question' }, order: [['createdAt', 'DESC']] }))!.answeredAt).not.toBeNull();
+
+      // The other way: a reply in the chat closes the request.
+      const second = await ask('Цвет');
+      const thread = (await AgentTelegramThread.findOne({ where: { taskId: second.id, kind: 'question' } }))!;
+      expect(await handleUpdate(message({ text: 'зелёный', reply_to_message: { message_id: thread.messageId } }))).toBe('answered');
+      expect(await AgentApprovalRequest.count({ where: { taskId: second.id, status: 'pending' } })).toBe(0);
+    } finally {
+      unregisterApprovalDecidedListener('test-telegram');
+    }
+  });
+
+  it('send: a stuck thing is one request in the inbox, refreshed by a repeat and closed by the success', async () => {
+    const send = (config: Record<string, unknown>, payload: Record<string, unknown>) => telegramSendNode.executor!.execute(context({ text: 'Публикация не прошла: {{payload.error}}', ...config }, { projectId, chatId: String(group.id), ...payload }));
+    await AgentTelegramChat.create({ chatId: String(group.id), projectId, title: 'bg', chatType: 'group', linkedBy: null, isActive: true, lastMessageAt: null });
+    await send({ inboxCategory: 'Застряло: публикация' }, { error: 'конфликт' });
+    await send({ inboxCategory: 'Застряло: публикация' }, { error: 'сеть' });
+    const rows = await AgentApprovalRequest.findAll({ where: { projectId, status: 'pending' } });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].category).toBe('Застряло: публикация');
+    expect(rows[0].question).toContain('сеть');
+    await send({ closeInboxCategory: 'Застряло: публикация', text: 'Влито' }, {});
+    expect(await AgentApprovalRequest.count({ where: { projectId, status: 'pending' } })).toBe(0);
   });
 
   it('a message that only tags somebody is left alone — no comment, no reply, no batch', async () => {

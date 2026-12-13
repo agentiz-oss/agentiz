@@ -6,6 +6,7 @@ import { AgentProject } from '../../app-agentiz/models/AgentProject';
 import { AgentTask } from '../../app-agentiz/models/AgentTask';
 import { storeAttachmentFile } from '../../app-agentiz/lib/taskAttachments';
 import { AgentTaskComment } from '../../app-agentiz/models/AgentTaskComment';
+import { closeQuestionRequest } from './inbox';
 import { isPublished, pickPublishedTask } from './continuation';
 import { isClosedForWork, linksOf, type RememberedFile } from './existingTask';
 import { AgentTelegramThread } from '../models/AgentTelegramThread';
@@ -379,7 +380,11 @@ async function answer(thread: AgentTelegramThread, message: Record<string, any>)
       ...(isClosedForWork(task) ? { silent: true } : {}),
     },
   } as any);
-  if (thread.kind === 'question' && !thread.answeredAt) await thread.update({ answeredAt: new Date() });
+  if (thread.kind === 'question' && !thread.answeredAt) {
+    await thread.update({ answeredAt: new Date() });
+    // The same question may be waiting in the inbox: it has been answered.
+    await closeQuestionRequest(task.id);
+  }
   const closed = isClosedForWork(task) ? ' Задача закрыта, в работу не берётся.' : '';
   await reply(thread.chatId, `Принял, добавил в задачу «${task.title}».${closed}`, message.message_id);
   return 'answered';

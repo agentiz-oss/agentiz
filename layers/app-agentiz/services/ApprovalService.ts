@@ -13,6 +13,7 @@ import { AgentTaskAttachment } from '../models/AgentTaskAttachment';
 import { AgentTaskComment } from '../models/AgentTaskComment';
 import { ensureAttachmentBytes } from '../lib/workerFiles';
 import { speechToText } from '../lib/speechToText';
+import { notifyApprovalDecided } from '../lib/approvalListeners';
 import { assertCan, type AccessActor } from '../lib/access/projectAccess';
 import { PROJECT_TOKENS } from '../lib/access/tokens';
 import { completeApprovalWait } from '../lib/workflow/engineBridge';
@@ -329,7 +330,14 @@ export class ApprovalService {
       answerAttachmentIds: attachments.length ? attachments.map((item) => item.id) : null,
     });
 
-    if (isStructuredRequest(approval)) await this.writeAnswer(approval, input.actor, option, attachments);
+    // A layer that opened the request for its own reasons may deliver the answer itself.
+    const handled = await notifyApprovalDecided(approval, {
+      comment,
+      option,
+      files: attachments.map((item) => item.fileName),
+      answeredBy: actorName(input.actor) ?? await userName(decidedByUserId),
+    });
+    if (!handled && isStructuredRequest(approval)) await this.writeAnswer(approval, input.actor, option, attachments);
 
     await ActivityService.record({
       type: 'approval.decided',
