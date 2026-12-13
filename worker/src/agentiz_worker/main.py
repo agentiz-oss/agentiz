@@ -63,8 +63,9 @@ class WorkerError(RuntimeError):
     pass
 
 
-# Pauses between attempts to deliver a job result over a broken connection (about 4 minutes total).
-RESULT_RETRY_DELAYS_SEC = (5, 15, 30, 60, 120)
+# Pauses between attempts to deliver a job result over a broken connection (about 14 minutes total,
+# so a server restart of up to ten minutes costs nothing).
+RESULT_RETRY_DELAYS_SEC = (5, 15, 30, 60, 120, 120, 120, 120, 120, 120)
 
 
 class HttpStatusError(WorkerError):
@@ -338,14 +339,19 @@ class Client:
         status, data = self.request("POST", "/claims", body)
         return data if status == 200 else None
 
-    def post(self, path: str, job: dict[str, Any], extra: dict[str, Any], timeout: float = 70) -> Any:
+    def post(self, path: str, job: dict[str, Any], extra: dict[str, Any], timeout: float = 70,
+             retry: bool | None = None) -> Any:
         body = {"schemaVersion": SCHEMA_VERSION, "attempt": job["attempt"], "leaseToken": job["leaseToken"], **extra}
-        if not path.endswith("/result"):
+        if not (path.endswith("/result") if retry is None else retry):
             return self.request("POST", path, body, timeout=timeout)[1]
         # A result is the one report that must arrive: after a commit job it is the only record that
         # the push happened. A dropped connection used to surface as "push_failed" on a commit that
         # was already on the remote, holding the directory until someone released it by hand. The
-        # server deduplicates results by resultId, so sending the same body again is safe.
+        # server deduplicates results by resultId, so sending the same body again is safe. A stage
+        # milestone (`retry=True`) waits the same way: posted bare, one landing on a server restart
+        # raised out of the job and killed a healthy agent. Events are deduplicated by eventId.
+        # The schedule outlasts a ten-minute outage; the server honours the lease that expired
+        # meanwhile for a while after it starts (lib/leaseGrace.ts).
         for delay in (*RESULT_RETRY_DELAYS_SEC, None):
             try:
                 return self.request("POST", path, body, timeout=timeout)[1]
@@ -785,14 +791,16 @@ def execute_job(client: Client, job: dict[str, Any], settings: Settings) -> None
     # because the checkout needs it, and it must not reach a stored log or summary.
     redact = Redactor()
 
-    def send_events(events: list[dict[str, Any]]) -> None:
-        client.post(f"/jobs/{job['jobId']}/events:batch", job, {"events": events})
+    def send_events(events: list[dict[str, Any]], retry: bool = False) -> None:
+        client.post(f"/jobs/{job['jobId']}/events:batch", job, {"events": events}, retry=retry)
 
     def emit(kind: str, stage_id: str | None, message: str, level: str = "info") -> None:
         """Milestones (workspace/stage/hook), posted inline: their order against the job's result
         is part of the record, and there are only a handful of them per run."""
+        # Retried through a server outage: raised out of here, it used to end the job. The live
+        # stream below stays unretried — it drops lines rather than stall behind a dead server.
         send_events([{"eventId": str(uuid.uuid4()), "sequence": sequence.next(), "type": kind,
-            "stageExecutionId": stage_id, "level": level, "message": redact(message)}])
+            "stageExecutionId": stage_id, "level": level, "message": redact(message)}], retry=True)
 
     # Progress the agent produces mid-stage instead goes out on this thread — see live_events.py
     # for why posting it from the callback would stall the ACP turn.

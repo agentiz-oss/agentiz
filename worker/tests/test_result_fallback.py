@@ -11,7 +11,7 @@ class FakeClient:
         self.sent = []
         self.refuse_diff_with = refuse_diff_with
 
-    def post(self, path, job, body, timeout=70):
+    def post(self, path, job, body, timeout=70, retry=None):
         self.sent.append(body)
         if self.refuse_diff_with and "patchBase64" in body:
             raise HttpStatusError(f"POST {path}: HTTP {self.refuse_diff_with}: too large", self.refuse_diff_with)

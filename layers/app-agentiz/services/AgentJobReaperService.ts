@@ -9,6 +9,7 @@ import { AgentWorkspaceProposal } from '../models/AgentWorkspaceProposal';
 import { AgentWorker } from '../models/AgentWorker';
 import { RUN_WORKSPACE_WAIT_MAX_MS, isWorkspaceBusy } from '../lib/workspaceBusy';
 import { AgentWorkspaceProposalService } from './AgentWorkspaceProposalService';
+import { inLeaseRestartGrace } from '../lib/leaseGrace';
 
 /** How often the sweep runs. */
 const SWEEP_INTERVAL_MS = Number(process.env.AGENTIZ_JOB_REAPER_INTERVAL_MS ?? 15_000);
@@ -95,6 +96,9 @@ export class AgentJobReaperService {
 
   /** A lease nobody renewed is a dead worker: take the job back. */
   private static async reclaimExpiredLeases(): Promise<{ reclaimed: number; buried: number }> {
+    // Right after a restart an expired lease means "the server was down", not "the worker died":
+    // its worker is still retrying the heartbeat that will renew it (lib/leaseGrace.ts).
+    if (inLeaseRestartGrace()) return { reclaimed: 0, buried: 0 };
     const jobs = await AgentRunJob.findAll({
       where: {
         status: { [Op.in]: ['leased', 'running'] },
