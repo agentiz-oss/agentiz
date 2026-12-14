@@ -62,6 +62,13 @@ export const ANDROID_CHANNEL_ACTIONS = 'agentiz-actions';
 export const ANDROID_CHANNEL_FAILURES = 'agentiz-failures';
 export const ANDROID_CHANNEL_RESULTS = 'agentiz-results';
 
+/**
+ * Push defaults follow one rule: a push is for something a person has to DO or that broke —
+ * a question, a review, a failed run or push, a PR, a decision. The routine bookkeeping of agents
+ * at work (`run.succeeded`, `proposal.pushed`, `approval.decided`, the hourly machine-task digest)
+ * is `off` for push and stays in the feed and the panel; a project turns one back on in its own
+ * «Уведомления» settings (the `projects[<id>]` scope of the policy).
+ */
 const DEFS: ActivityTypeDef[] = [
   {
     type: 'interaction.created',
@@ -148,7 +155,7 @@ const DEFS: ActivityTypeDef[] = [
     /** The decision itself, as news for everybody who was not the one who made it. */
     type: 'approval.decided',
     kind: 'info',
-    defaults: { push: 'silent', dashboard: 'on' },
+    defaults: { push: 'off', dashboard: 'on' },
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Решение по приёмке принято',
     badge: 'решено',
@@ -176,7 +183,7 @@ const DEFS: ActivityTypeDef[] = [
   {
     type: 'run.succeeded',
     kind: 'info',
-    defaults: { push: 'silent', dashboard: 'on' },
+    defaults: { push: 'off', dashboard: 'on' },
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Запуск завершился успешно',
     badge: 'готово',
@@ -185,7 +192,7 @@ const DEFS: ActivityTypeDef[] = [
   {
     type: 'proposal.pushed',
     kind: 'info',
-    defaults: { push: 'silent', dashboard: 'on' },
+    defaults: { push: 'off', dashboard: 'on' },
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Изменения закоммичены и запушены',
     badge: 'запушено',
@@ -268,7 +275,7 @@ const DEFS: ActivityTypeDef[] = [
      */
     type: 'digest.machine_tasks',
     kind: 'info',
-    defaults: { push: 'silent', dashboard: 'on' },
+    defaults: { push: 'off', dashboard: 'on' },
     androidChannel: ANDROID_CHANNEL_RESULTS,
     label: 'Сводка за час по задачам агентов',
     badge: 'сводка',

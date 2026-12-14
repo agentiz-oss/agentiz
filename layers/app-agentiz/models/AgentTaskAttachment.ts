@@ -1,8 +1,9 @@
-import { Table, Column, Model, DataType, BelongsTo, ForeignKey, Default } from 'sequelize-typescript';
+import { Table, Column, Model, DataType, BelongsTo, ForeignKey, Default, AfterCreate } from 'sequelize-typescript';
 import { InferAttributes, InferCreationAttributes, CreationOptional } from 'sequelize';
 import { randomUUID } from 'crypto';
 import { AdminizerField, AdminizerModel } from '@nodeknit/app-adminizer';
 import { AgentTask } from './AgentTask';
+import { scheduleAttachmentPrefetch } from '../lib/attachmentPrefetch';
 
 /**
  * A file attached to an AgentTask — a screenshot, a spec PDF, an input CSV.
@@ -110,6 +111,12 @@ export class AgentTaskAttachment extends Model<
 
   @Column({ type: DataType.DATE, defaultValue: DataType.NOW })
   declare updatedAt: Date;
+
+  /** Phones may warm their cache with the new file (lib/attachmentPrefetch.ts). A bulk create bypasses it. */
+  @AfterCreate
+  static announceForPrefetch(attachment: AgentTaskAttachment): void {
+    scheduleAttachmentPrefetch(attachment);
+  }
 
   @BelongsTo(() => AgentTask, 'taskId')
   declare task: AgentTask;

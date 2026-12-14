@@ -242,6 +242,38 @@ describe('MobilePushService', () => {
     expect(message.apns.payload.aps.sound).toBeUndefined();
   });
 
+  it('sends a prefetch hint as a silent data-only message on both platforms', async () => {
+    await MobileDeviceService.register(OWNER, { token: 'android-token', platform: 'android' });
+    await MobileDeviceService.register(OWNER, { token: 'ios-token', platform: 'ios' });
+
+    await new MobilePushService().prefetch({
+      taskId,
+      projectId,
+      recipientIds: [OWNER],
+      files: [{ attachmentId: 'a1', fileName: 'secret plan.pdf', mimeType: 'application/pdf', sizeBytes: 10, sha256: 'abc' }],
+    });
+
+    expect(sendFcmPush).toHaveBeenCalledTimes(2);
+    for (const [message] of sendFcmPush.mock.calls as any[]) {
+      expect(message.notification).toBeUndefined();
+      expect(message.data.type).toBe('prefetch');
+      expect(message.data.taskId).toBe(taskId);
+      expect(JSON.parse(message.data.files)).toEqual([{ id: 'a1', size: 10, sha256: 'abc', mime: 'application/pdf' }]);
+      expect(JSON.stringify(message)).not.toContain('secret plan');
+      expect(message.android.priority).toBe('HIGH');
+      expect(message.apns.headers['apns-push-type']).toBe('background');
+      expect(message.apns.headers['apns-priority']).toBe('5');
+      expect(message.apns.payload.aps).toEqual({ 'content-available': 1 });
+      expect(message.apns.headers['apns-collapse-id']).toBeUndefined();
+    }
+  });
+
+  it('sends no prefetch hint without files', async () => {
+    await MobileDeviceService.register(OWNER, { token: 'android-token', platform: 'android' });
+    await new MobilePushService().prefetch({ taskId, projectId, recipientIds: [OWNER], files: [] });
+    expect(sendFcmPush).not.toHaveBeenCalled();
+  });
+
   it('does nothing without an addressee', async () => {
     await MobileDeviceService.register(OWNER, { token: 'android-token', platform: 'android' });
 

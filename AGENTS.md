@@ -26,6 +26,13 @@
   `offset` is the only truth, a wrong offset answers 409 with the real one, and the last chunk becomes an
   ordinary attachment through `storeAttachmentFile`. The cap is `AGENTIZ_UPLOAD_MAX_BYTES`, not the 25 MB
   of the one-shot endpoint. No table on purpose — sessions are scratch space swept after 7 days.
+- **Prefetching task files to phones** (`lib/attachmentPrefetch.ts`, guide `docs/guides/mobile-prefetch.md`):
+  a model hook on `AgentTaskAttachment` debounces per task, waits for worker files to be pulled, then
+  `dispatchPrefetch` → `ActivityNotifier.prefetch` → a **data-only** push (`type=prefetch`; iOS
+  `apns-push-type: background` + priority 5, Android `HIGH`). It is deliberately not an activity: no
+  feed row, no notification policy, nothing shown. Never a promise — iOS may not deliver it, so the
+  viewer always still downloads on open. The cache's retention rules live in the client
+  (`AttachmentCache`), not on the server.
 - **Task dependencies** (`services/TaskDependencyService.ts`, guide `docs/guides/task-dependencies.md`).
   A task with an unmet `agentiz_task_dependencies` edge is dropped by every `agentiz.task.trigger`
   **before** rounds are counted, and is started only by `agentiz.task.released`, emitted once by a

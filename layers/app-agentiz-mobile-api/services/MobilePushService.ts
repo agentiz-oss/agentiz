@@ -1,4 +1,4 @@
-import type { ActivityEvent, ActivityNotifier } from '../../app-agentiz/lib/activityNotifiers';
+import type { ActivityEvent, ActivityNotifier, PrefetchEvent } from '../../app-agentiz/lib/activityNotifiers';
 import { composePushText } from '../../app-agentiz/lib/notifications/pushText';
 import { activityTypeDef, ANDROID_CHANNEL_RESULTS } from '../../app-agentiz/lib/notifications/activityTypes';
 import { isInvalidToken, isRetryable, pushFailureOf, type PushMessage, type PushResult } from '../lib/push';
@@ -37,6 +37,46 @@ export class MobilePushService implements ActivityNotifier {
 
   static configured(): boolean {
     return pushConfigured();
+  }
+
+  /**
+   * The silent half: a data-only message telling the app that a task's files are ready on the
+   * server and may be fetched now (guide `docs/guides/mobile-prefetch.md`). Not a notification and
+   * not gated by the notification policy — it shows nothing and is not a promise: iOS decides
+   * whether to deliver a background push at all, so the app must still fetch on open.
+   *
+   * No `notification` block, so nothing is drawn. Android: high priority, because a normal-priority
+   * data message is deferred in Doze. iOS: `apns-push-type: background` with priority 5 — Apple
+   * rejects 10 for a content-available-only push — and no alert, sound or badge. No collapse key:
+   * hints for two tasks must not replace each other.
+   */
+  async prefetch(event: PrefetchEvent): Promise<void> {
+    if (!MobilePushService.configured() || event.files.length === 0) return;
+    const message: PushMessage = {
+      token: '',
+      data: {
+        type: 'prefetch',
+        taskId: event.taskId,
+        projectId: event.projectId,
+        // FCM data values are strings; the app parses this. Names are not sent — they are not needed
+        // to fetch and a file name can be private.
+        files: JSON.stringify(event.files.map((file) => ({
+          id: file.attachmentId,
+          size: file.sizeBytes,
+          sha256: file.sha256,
+          mime: file.mimeType,
+        }))),
+      },
+      android: { priority: 'HIGH', ttl: '3600s' } as PushMessage['android'],
+      apns: {
+        headers: { 'apns-push-type': 'background', 'apns-priority': '5', 'apns-expiration': String(Math.floor(Date.now() / 1000) + 3600) },
+        payload: { aps: { 'content-available': 1 } },
+      },
+    };
+    await Promise.all(event.recipientIds.map(async (recipientId) => {
+      const devices = await MobileDeviceService.forUser(Number(recipientId));
+      if (devices.length > 0) await MobilePushService.deliver(devices, message);
+    }));
   }
 
   async notify(event: ActivityEvent): Promise<void> {

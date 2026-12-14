@@ -74,12 +74,26 @@ export interface ActivityEvent {
   delivery: { push: ActivityPushMode; dashboard: ActivityDashboardMode };
 }
 
+/**
+ * Files of a task that a phone may fetch ahead of time. Not an activity: no feed row, no policy, no
+ * person is told anything — it is a hint to a delivery layer that bytes are ready on the server.
+ */
+export interface PrefetchEvent {
+  taskId: string;
+  projectId: string;
+  /** Everybody who may read the task, minus whoever just uploaded the files. */
+  recipientIds: number[];
+  files: Array<{ attachmentId: string; fileName: string; mimeType: string | null; sizeBytes: number; sha256: string | null }>;
+}
+
 export interface ActivityNotifier {
   /** Stable id of the contributing layer's notifier, used in logs and to replace on re-mount. */
   id: string;
   /** Which policy channel gates this notifier. Unknown channels are always delivered to. */
   channel: 'push' | 'dashboard' | string;
   notify(event: ActivityEvent): Promise<void> | void;
+  /** Optional: a layer that can warm a device's cache with a task's files (see attachmentPrefetch.ts). */
+  prefetch?(event: PrefetchEvent): Promise<void> | void;
 }
 
 // Shared mutable state has to hang off a global symbol: under tsx this module can be instantiated
@@ -125,6 +139,23 @@ export function dispatchActivity(event: ActivityEvent): void {
       } catch (error) {
         console.warn(
           `[app-agentiz] activity notifier "${notifier.id}" failed for ${event.activity.type} ${event.activity.id}:`,
+          error instanceof Error ? error.message : error,
+        );
+      }
+    })();
+  }
+}
+
+/** Fans a prefetch hint out to every notifier that can use it. Isolated like `dispatchActivity`. */
+export function dispatchPrefetch(event: PrefetchEvent): void {
+  for (const notifier of listActivityNotifiers()) {
+    if (!notifier.prefetch) continue;
+    void (async () => {
+      try {
+        await notifier.prefetch!(event);
+      } catch (error) {
+        console.warn(
+          `[app-agentiz] prefetch notifier "${notifier.id}" failed for task ${event.taskId}:`,
           error instanceof Error ? error.message : error,
         );
       }

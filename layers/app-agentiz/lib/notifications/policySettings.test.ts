@@ -40,7 +40,7 @@ describe('policySettings', () => {
   });
 
   it('falls back to the built-in defaults with nothing configured anywhere', () => {
-    expect(effectiveActivityPolicy('run.succeeded', 'p1')).toEqual({ push: 'silent', dashboard: 'on' });
+    expect(effectiveActivityPolicy('run.succeeded', 'p1')).toEqual({ push: 'off', dashboard: 'on' });
     expect(effectiveActivityPolicy('run.cancelled', 'p1')).toEqual({ push: 'off', dashboard: 'off' });
     expect(effectiveActivityPolicy('interaction.created', 'p1')).toEqual({ push: 'on', dashboard: 'on' });
     expect(notifyPolicySource()).toBe('unset');
