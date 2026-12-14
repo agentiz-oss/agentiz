@@ -2,6 +2,7 @@ import express, { type NextFunction, type Request, type Response, type Router } 
 import cors from 'cors';
 import type { Model, Sequelize } from 'sequelize';
 import { readBodyWithLimit } from '../../app-agentiz/lib/taskAttachments';
+import { UploadOffsetError } from '../../app-agentiz/lib/resumableUploads';
 import { sendAttachment } from '../../app-agentiz/lib/workerFiles';
 import {
   bearerToken,
@@ -666,6 +667,63 @@ export function createMobileApiRouter(sequelize: Sequelize): Router {
       return res.status(201).json({ data });
     } catch (error) {
       return errorResponse(res, error);
+    }
+  });
+
+  /**
+   * Resumable uploads — the phone's «Загрузки» (long form: docs/guides/mobile-uploads.md).
+   * `POST` opens a session, `GET` says how many bytes the server holds, `PATCH ?offset=N` appends a
+   * raw chunk at exactly that offset (409 + the real offset otherwise), the chunk that completes the
+   * file answers 201 with the attachment. A client that lost a response asks `GET` and continues.
+   */
+  router.post('/tasks/:id/uploads', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const fileName = String(req.body?.fileName ?? '');
+      if (!fileName) return res.status(400).json({ message: 'fileName is required' });
+      const mimeType = String(req.body?.mimeType ?? '').trim().toLowerCase();
+      const data = await MobileTaskService.startUpload(idOf(req), ownerOf(req), {
+        fileName,
+        mimeType: mimeType && mimeType !== 'application/octet-stream' ? mimeType : null,
+        size: req.body?.size,
+      });
+      return res.status(201).json({ data });
+    } catch (error) {
+      return errorResponse(res, error);
+    }
+  });
+
+  router.get('/tasks/:id/uploads/:uploadId', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      res.json({ data: await MobileTaskService.uploadStatus(idOf(req), idOf(req, 'uploadId'), ownerOf(req)) });
+    } catch (error) {
+      errorResponse(res, error);
+    }
+  });
+
+  router.patch('/tasks/:id/uploads/:uploadId', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      const data = await MobileTaskService.appendUploadChunk(
+        idOf(req),
+        idOf(req, 'uploadId'),
+        ownerOf(req),
+        Number(req.query?.offset),
+        req,
+        actorOf(req),
+      );
+      return res.status(data.attachment ? 201 : 200).json({ data });
+    } catch (error) {
+      if (error instanceof UploadOffsetError) {
+        return res.status(409).json({ message: error.message, data: { offset: error.offset, size: error.size } });
+      }
+      return errorResponse(res, error);
+    }
+  });
+
+  router.delete('/tasks/:id/uploads/:uploadId', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      res.json({ data: await MobileTaskService.cancelUpload(idOf(req), idOf(req, 'uploadId'), ownerOf(req)) });
+    } catch (error) {
+      errorResponse(res, error);
     }
   });
 

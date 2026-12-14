@@ -21,6 +21,11 @@
   [`docs/README.md`](docs/README.md) — that index is the only way anybody finds it. Short bullets
   about invariants stay **here**, in these notes; `docs/guides/` is for the long form that would
   drown them.
+- **Resumable uploads** (`lib/resumableUploads.ts`, guide `docs/guides/mobile-uploads.md`): the phone's
+  «Загрузки» sends a file in chunks into a disk session (`<attachmentsRoot>/_uploads/<id>`); the server's
+  `offset` is the only truth, a wrong offset answers 409 with the real one, and the last chunk becomes an
+  ordinary attachment through `storeAttachmentFile`. The cap is `AGENTIZ_UPLOAD_MAX_BYTES`, not the 25 MB
+  of the one-shot endpoint. No table on purpose — sessions are scratch space swept after 7 days.
 - **Task dependencies** (`services/TaskDependencyService.ts`, guide `docs/guides/task-dependencies.md`).
   A task with an unmet `agentiz_task_dependencies` edge is dropped by every `agentiz.task.trigger`
   **before** rounds are counted, and is started only by `agentiz.task.released`, emitted once by a

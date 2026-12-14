@@ -1,3 +1,12 @@
+import type { Readable } from 'stream';
+import {
+  appendChunk,
+  cancelUpload,
+  finalizeUpload,
+  loadUpload,
+  startUpload,
+  uploadStatus,
+} from '../../app-agentiz/lib/resumableUploads';
 import { AgentProject } from '../../app-agentiz/models/AgentProject';
 import { AgentRun } from '../../app-agentiz/models/AgentRun';
 import { AgentRunDiff } from '../../app-agentiz/models/AgentRunDiff';
@@ -500,6 +509,63 @@ export class MobileTaskService {
       meta: { kind: 'attachment.added', attachmentId: attachment.id, via: 'mobile' },
     });
     return this.attachmentRow(attachment);
+  }
+
+  /**
+   * Resumable upload (see lib/resumableUploads.ts). Every call re-checks the task through
+   * `ownedTask` — a session id alone proves nothing once membership has changed — and the session
+   * is additionally bound to the person who opened it.
+   */
+  static async startUpload(
+    taskId: string,
+    ownerId: number | string,
+    input: { fileName: string; mimeType: string | null; size: unknown },
+  ) {
+    await this.ownedTask(taskId, ownerId, PROJECT_TOKENS.taskWrite);
+    return startUpload({ taskId, ownerKey: String(ownerId), ...input });
+  }
+
+  static async uploadStatus(taskId: string, uploadId: string, ownerId: number | string) {
+    await this.ownedTask(taskId, ownerId, PROJECT_TOKENS.taskWrite);
+    await this.uploadOfTask(taskId, uploadId, ownerId);
+    return uploadStatus(uploadId, String(ownerId));
+  }
+
+  /** Appends a chunk; the last one turns the session into an attachment and writes the thread note. */
+  static async appendUploadChunk(
+    taskId: string,
+    uploadId: string,
+    ownerId: number | string,
+    offset: number,
+    body: Readable,
+    actor: { id: number | null; name: string },
+  ) {
+    await this.ownedTask(taskId, ownerId, PROJECT_TOKENS.taskWrite);
+    const meta = await this.uploadOfTask(taskId, uploadId, ownerId);
+    const { state, complete } = await appendChunk(uploadId, String(ownerId), offset, body);
+    if (!complete || meta.attachmentId) return { ...state, attachment: null as Record<string, unknown> | null };
+    const attachment = await finalizeUpload(meta, actor);
+    await AgentTaskService.addComment(taskId, {
+      authorKind: 'system',
+      authorName: actor.name,
+      authorId: actor.id,
+      body: `Прикреплён файл «${attachment.fileName}» (${attachment.sizeBytes} байт)`,
+      meta: { kind: 'attachment.added', attachmentId: attachment.id, via: 'mobile' },
+    });
+    return { ...state, offset: state.size, attachmentId: attachment.id, attachment: this.attachmentRow(attachment) };
+  }
+
+  static async cancelUpload(taskId: string, uploadId: string, ownerId: number | string) {
+    await this.ownedTask(taskId, ownerId, PROJECT_TOKENS.taskWrite);
+    await this.uploadOfTask(taskId, uploadId, ownerId);
+    await cancelUpload(uploadId, String(ownerId));
+    return { cancelled: true };
+  }
+
+  private static async uploadOfTask(taskId: string, uploadId: string, ownerId: number | string) {
+    const meta = await loadUpload(uploadId, String(ownerId));
+    if (meta.taskId !== taskId) throw new MobileAuthError(404, 'Upload not found');
+    return meta;
   }
 
   /**
